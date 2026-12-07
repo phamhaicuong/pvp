@@ -44,7 +44,7 @@ local S = {
 		{ label = "Xa (0.20)",  val = 0.20 },
 	},
 
-	-- TAKI (Bắt E xa -> Hãm ném -> Bắt R xa + Ngắt lướt gần)
+	-- TAKI (Bắt E xa -> Hãm ném -> Bắt R xa + Ngắt lướt gần không xung đột)
 	takiEnabled = false,
 	takiERange = 40,
 	takiEStick = 3.8,
@@ -60,9 +60,11 @@ local S = {
 	targetWatchConns = {},
 	lastTakiELunge = -999,
 	lastTakiRLunge = -999,
+	takiSkillGraceUntil = 0, -- Miễn trừ ngắt lướt 0.5s khi vừa tung E/R
+	eDampenOnlyUntil = 0,    -- Chỉ hãm địch (không kéo ngược mình) khi vừa bấm R
 
 	antiDashCloseEnabled = false,
-	antiDashCloseRange = 10, -- Trong tầm này sẽ tự ngắt lướt để đánh thường, lùi ra ngoài tự lướt lại
+	antiDashCloseRange = 10,
 
 	-- NARU (Hút F áp sát rồi tung chiêu)
 	naruEnabled = false,
@@ -385,7 +387,7 @@ do
 	note.Size = UDim2.new(1, -20, 0, 46)
 	note.Position = UDim2.new(0, 10, 0, 180)
 	note.BackgroundColor3 = Color3.fromRGB(235, 241, 252)
-	note.Text = "Ngắt lướt gần: Đứng trong tầm này sẽ tự kìm lướt để đánh thường; đi bộ lùi ra khỏi tầm là game tự lướt lại bình thường."
+	note.Text = "Ngắt lướt gần: Đứng trong tầm này sẽ kìm lướt để đánh thường (tự miễn trừ 0.5s khi tung E/R); lùi ra khỏi tầm tự lướt lại."
 	note.TextColor3 = Color3.fromRGB(45, 65, 110)
 	note.Font = Enum.Font.Gotham
 	note.TextSize = 11
@@ -939,7 +941,7 @@ UserInputService.TouchPinch:Connect(function(_, scale, _, state)
 end)
 
 -- =========================================================================
--- CƠ CHẾ TAKI: BẮT E XA -> HÃM NÉM NHẠY -> BẮT R XA + NGẮT LƯỚT GẦN
+-- CƠ CHẾ TAKI: BẮT E XA -> HÃM NÉM -> BẮT R XA + NGẮT LƯỚT GẦN
 -- =========================================================================
 function F.updateTakiVisual()
 	if S.isEControlActive then
@@ -953,10 +955,10 @@ function F.updateTakiVisual()
 	UI.takiPanelToggleBtn.BackgroundColor3 = S.takiEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
 end
 
--- Ngắt lướt tự động khi đứng gần mục tiêu đang Lock (vẫn cho đi bộ lùi ra để lướt lại)
+-- Ngắt lướt tự động khi đứng gần mục tiêu (có miễn trừ 0.5s sau khi bấm E/R)
 function F.applyCloseRangeAntiDash(myChar, hum, myRoot)
 	if not S.antiDashCloseEnabled or not S.isLocked or not S.lockedTarget then return false end
-	if S.isPullingToTarget or S.isEControlActive then return false end
+	if S.isPullingToTarget or S.isEControlActive or os.clock() < S.takiSkillGraceUntil then return false end
 	if not F.isTargetAlive(S.lockedTarget, myChar) then return false end
 
 	local targetRoot = F.getModelRootPart(S.lockedTarget)
@@ -964,17 +966,15 @@ function F.applyCloseRangeAntiDash(myChar, hum, myRoot)
 
 	local flatDist = Vector3.new(targetRoot.Position.X - myRoot.Position.X, 0, targetRoot.Position.Z - myRoot.Position.Z).Magnitude
 	if flatDist > S.antiDashCloseRange then
-		return false -- Đã lùi ra ngoài tầm -> trả lại lướt tự động bình thường
+		return false
 	end
 
-	-- Xóa lực đẩy lướt gắn trên nhân vật
 	for _, mover in ipairs(myRoot:GetChildren()) do
 		if mover:IsA("BodyVelocity") or mover:IsA("LinearVelocity") or mover:IsA("BodyForce") or mover:IsA("VectorForce") then
 			mover:Destroy()
 		end
 	end
 
-	-- Kìm vận tốc ngang ở mức đi bộ (vẫn cho phép đi bộ lùi ra ngoài bình thường)
 	local maxWalk = math.max(hum.WalkSpeed, S.speedEnabled and S.customWalkSpeed or S.defaultWalkSpeed) + 3
 	local vel = myRoot.AssemblyLinearVelocity
 	local flatVel = Vector3.new(vel.X, 0, vel.Z)
@@ -1042,6 +1042,7 @@ function F.onTakiETriggered()
 	if not S.takiEnabled then return end
 	local now = os.clock()
 	S.eArmedUntil = now + 2.4
+	S.takiSkillGraceUntil = now + 0.5
 	if (now - S.lastTakiELunge) >= 0.45 then
 		S.lastTakiELunge = now
 		F.performTakiGapClose(S.takiERange, S.takiEStick)
@@ -1051,10 +1052,10 @@ end
 function F.onTakiRTriggered()
 	if not S.takiEnabled then return end
 	local now = os.clock()
+	S.takiSkillGraceUntil = now + 0.5
+	-- Không tắt hãm E ngay lập tức: giữ hãm vận tốc địch thêm 0.18s trong lúc lao vào bắt R
 	if S.isEControlActive then
-		S.isEControlActive = false
-		S.eTargetModel = nil
-		F.updateTakiVisual()
+		S.eDampenOnlyUntil = now + 0.18
 	end
 	if (now - S.lastTakiRLunge) >= 0.45 then
 		S.lastTakiRLunge = now
@@ -1101,12 +1102,14 @@ function F.stepEThrowControl(dt)
 	local tVel = targetRoot.AssemblyLinearVelocity
 	local outwardSpeed = Vector3.new(tVel.X, 0, tVel.Z):Dot(flatDir)
 
+	-- Luôn hãm lực văng của địch (kể cả trong 0.18s sau khi vừa bấm R)
 	if dist >= (S.eCatchDistance * 0.65) and outwardSpeed > 3 then
 		local retainRatio = math.clamp(1 - (S.eThrowDampen * math.min(dt * 16, 0.88)), 0.12, 0.95)
 		targetRoot.AssemblyLinearVelocity = Vector3.new(tVel.X * retainRatio, tVel.Y, tVel.Z * retainRatio)
 	end
 
-	if dist > S.eCatchDistance then
+	-- Chỉ kéo nhân vật mình bám tầm nếu chưa bấm R
+	if now >= S.eDampenOnlyUntil and dist > S.eCatchDistance then
 		local excess = dist - S.eCatchDistance
 		local stepDist = math.min(excess, excess * math.clamp(dt * 14, 0.15, 0.5) + 0.45)
 		local rayParams = RaycastParams.new()
@@ -1737,7 +1740,6 @@ RunService.Heartbeat:Connect(function(dt)
 	local myChar, hum, myRoot = F.getCharacterParts()
 	if not myRoot or not hum or hum.Health <= 0 or S.isPullingToTarget then return end
 
-	-- Ngắt lướt tự động khi đứng sát mục tiêu đang Lock
 	local isDashSuppressed = F.applyCloseRangeAntiDash(myChar, hum, myRoot)
 
 	if S.speedEnabled then
@@ -2039,6 +2041,8 @@ end)
 function F.onCharacterReady(char)
 	S.isEControlActive = false
 	S.eTargetModel = nil
+	S.takiSkillGraceUntil = 0
+	S.eDampenOnlyUntil = 0
 	S.smoothedTargetVel = Vector3.zero
 	S.rawTargetFlatVel = Vector3.zero
 	S.lastTrackedTarget = nil
