@@ -1,11 +1,9 @@
 local ContextActionService = game:GetService("ContextActionService")
-local GuiService = game:GetService("GuiService")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 
 local player = Players.LocalPlayer
 local playerGui = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 5)
@@ -44,18 +42,24 @@ local S = {
 		{ label = "Xa (0.20)",  val = 0.20 },
 	},
 
-	-- TAKI (Bắt E xa -> Hãm ném -> Bắt R xa + Ngắt lướt gần không xung đột)
+	-- TAKI (Bắt E xa -> Hãm quăng E ngắn -> Bắt R xa + Ngắt lướt gần)
 	takiEnabled = false,
 	takiERange = 40,
 	takiEStick = 3.8,
 	takiRRange = 45,
 	takiRStick = 5.0,
-	eCatchDistance = 8.0,
-	eThrowDampen = 0.85,
-	eControlDuration = 0.62,
+
+	-- Tham số Hãm quăng E (chỉnh được)
+	eThrowMaxDist = 12.0,     -- Quăng tối đa bao nhiêu stud (càng nhỏ quăng càng ngắn)
+	eThrowDampen = 0.85,      -- Lực hãm văng (0.10 -> 0.98)
+	eHoldMaxWait = 1.80,      -- Thời gian chờ pha giữ trước khi quăng
+	eThrowBrakeDuration = 0.65, -- Thời gian duy trì hãm sau khi phát hiện quăng
+
 	eArmedUntil = 0,
 	isEControlActive = false,
 	eControlStartTime = 0,
+	eThrowDetected = false,
+	eThrowStartTime = 0,
 	eTargetModel = nil,
 	targetWatchConns = {},
 	lastTakiELunge = -999,
@@ -66,25 +70,6 @@ local S = {
 	antiDashCloseEnabled = false,
 	antiDashCloseRange = 10,
 
-	-- NARU (Hút F áp sát rồi tung chiêu)
-	naruEnabled = false,
-	skillKeyList = { "F", "Z", "X", "C", "V", "E", "R" },
-	skillKeyIndex = 1,
-	boundSkillKeyName = "F",
-	pullCooldown = 4.0,
-	lastPullTime = -999,
-	stickDistance = 3.5,
-	pullMaxRange = 55,
-	pullSpeed = 520,
-	isPullingToTarget = false,
-	pullStartTime = 0,
-	pullMaxDuration = 0.14,
-	pendingSkillBtn = nil,
-	pendingSkillKey = nil,
-	bypassPullHook = false,
-	isPickingSkillButton = false,
-	manuallyBoundButton = nil,
-	autoDetectedSkillButton = nil,
 	hookedButtons = {},
 
 	-- Chung: Buff, ESP, Fix Lag, Giảm nghẽn
@@ -166,15 +151,6 @@ UI.gui.IgnoreGuiInset = true
 UI.gui.DisplayOrder = 50
 UI.gui.Parent = playerGui
 
-UI.pullTouchShield = Instance.new("TextButton")
-UI.pullTouchShield.Name = "PullTouchShield"
-UI.pullTouchShield.BackgroundTransparency = 1
-UI.pullTouchShield.Text = ""
-UI.pullTouchShield.AutoButtonColor = false
-UI.pullTouchShield.Visible = false
-UI.pullTouchShield.ZIndex = 100
-UI.pullTouchShield.Parent = UI.gui
-
 UI.espFolder = Instance.new("Folder")
 UI.espFolder.Name = "ESPFolder"
 UI.espFolder.Parent = UI.gui
@@ -184,8 +160,8 @@ UI.espFolder.Parent = UI.gui
 -- =========================================================================
 UI.container = Instance.new("Frame")
 UI.container.Name = "LockContainer"
-UI.container.Size = UDim2.new(0, 492, 0, 38)
-UI.container.Position = UDim2.new(1, -504, 0.14, 0)
+UI.container.Size = UDim2.new(0, 417, 0, 38)
+UI.container.Position = UDim2.new(1, -429, 0.14, 0)
 UI.container.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
 UI.container.BorderSizePixel = 0
 UI.container.Active = true
@@ -227,12 +203,11 @@ UI.lockBtn     = makeTopBtn(26,  78, "LOCK: TẮT",  Color3.fromRGB(230, 238, 25
 UI.autoLockBtn = makeTopBtn(107, 56, "Auto: OFF",  Color3.fromRGB(130, 145, 175))
 UI.camBtn      = makeTopBtn(166, 52, "Cam: OFF",   Color3.fromRGB(130, 145, 175))
 UI.dirBtn      = makeTopBtn(221, 64, "Hướng: OFF", Color3.fromRGB(130, 145, 175))
-UI.takiTopBtn  = makeTopBtn(288, 72, "TAKI: OFF",  Color3.fromRGB(130, 145, 175))
-UI.naruTopBtn  = makeTopBtn(363, 78, "NARU: OFF",  Color3.fromRGB(130, 145, 175))
-UI.drawerBtn   = makeTopBtn(444, 44, "Menu ▼",     Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
+UI.takiTopBtn  = makeTopBtn(288, 76, "TAKI: OFF",  Color3.fromRGB(130, 145, 175))
+UI.drawerBtn   = makeTopBtn(367, 46, "Menu ▼",     Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
 
 -- =========================================================================
--- NGĂN MỞ RỘNG 3 TAB: [ TAKI ] | [ NARU ] | [ CHUNG ]
+-- NGĂN MỞ RỘNG 2 TAB: [ TAKI (E-R) ] | [ CHUNG ]
 -- =========================================================================
 UI.drawer = Instance.new("Frame")
 UI.drawer.Name = "BuffDrawer"
@@ -260,7 +235,7 @@ Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 6)
 
 local function makeTabBtn(xScale, text)
 	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(1 / 3, -4, 1, -4)
+	b.Size = UDim2.new(0.5, -4, 1, -4)
 	b.Position = UDim2.new(xScale, 2, 0, 2)
 	b.BackgroundColor3 = Color3.fromRGB(228, 236, 252)
 	b.Text = text
@@ -272,9 +247,8 @@ local function makeTabBtn(xScale, text)
 	return b
 end
 
-UI.tabTakiBtn  = makeTabBtn(0,     "TAKI (E-R)")
-UI.tabNaruBtn  = makeTabBtn(1 / 3, "NARU (Hút F)")
-UI.tabChungBtn = makeTabBtn(2 / 3, "CHUNG")
+UI.tabTakiBtn  = makeTabBtn(0,   "TAKI (E-R)")
+UI.tabChungBtn = makeTabBtn(0.5, "CHUNG")
 
 local function makeTabPage(name, canvasHeight)
 	local sf = Instance.new("ScrollingFrame")
@@ -291,18 +265,15 @@ local function makeTabPage(name, canvasHeight)
 	return sf
 end
 
-UI.pageTaki  = makeTabPage("PageTaki",  244)
-UI.pageNaru  = makeTabPage("PageNaru",  160)
+UI.pageTaki  = makeTabPage("PageTaki",  256)
 UI.pageChung = makeTabPage("PageChung", 370)
 
 local function switchTab(activeName)
 	UI.pageTaki.Visible  = (activeName == "TAKI")
-	UI.pageNaru.Visible  = (activeName == "NARU")
 	UI.pageChung.Visible = (activeName == "CHUNG")
 
 	local tabs = {
 		{ btn = UI.tabTakiBtn,  isOn = activeName == "TAKI",  color = Color3.fromRGB(210, 75, 55) },
-		{ btn = UI.tabNaruBtn,  isOn = activeName == "NARU",  color = Color3.fromRGB(20, 150, 110) },
 		{ btn = UI.tabChungBtn, isOn = activeName == "CHUNG", color = Color3.fromRGB(30, 110, 230) },
 	}
 	for _, t in ipairs(tabs) do
@@ -312,7 +283,6 @@ local function switchTab(activeName)
 end
 
 UI.tabTakiBtn.MouseButton1Click:Connect(function() switchTab("TAKI") end)
-UI.tabNaruBtn.MouseButton1Click:Connect(function() switchTab("NARU") end)
 UI.tabChungBtn.MouseButton1Click:Connect(function() switchTab("CHUNG") end)
 switchTab("TAKI")
 
@@ -373,10 +343,10 @@ makeLabel(UI.pageTaki, 76, "Tầm bắt R / Sát:")
 UI.takiRRangeBox = makeInputBox(UI.pageTaki, 144, 76, 102, tostring(S.takiRRange))
 UI.takiRStickBox = makeInputBox(UI.pageTaki, 254, 76, 102, tostring(S.takiRStick))
 
-makeLabel(UI.pageTaki, 110, "Giữ tầm R / Hãm E:")
-UI.eCatchDistBox = makeInputBox(UI.pageTaki, 144, 110, 48, tostring(S.eCatchDistance))
-UI.eDampenBox    = makeInputBox(UI.pageTaki, 198, 110, 48, tostring(S.eThrowDampen))
-UI.testECatchBtn = makeSmallBtn(UI.pageTaki, 254, 110, 102, "Test Hãm E->R", Color3.fromRGB(210, 75, 55))
+makeLabel(UI.pageTaki, 110, "Ngắn E / Hãm:")
+UI.eThrowMaxDistBox = makeInputBox(UI.pageTaki, 144, 110, 48, tostring(S.eThrowMaxDist))
+UI.eDampenBox       = makeInputBox(UI.pageTaki, 198, 110, 48, tostring(S.eThrowDampen))
+UI.testECatchBtn    = makeSmallBtn(UI.pageTaki, 254, 110, 102, "Test Hãm E", Color3.fromRGB(210, 75, 55))
 
 makeLabel(UI.pageTaki, 144, "Ngắt lướt gần:")
 UI.antiDashRangeBox  = makeInputBox(UI.pageTaki, 144, 144, 102, tostring(S.antiDashCloseRange))
@@ -384,10 +354,10 @@ UI.antiDashToggleBtn = makeSmallBtn(UI.pageTaki, 254, 144, 102, "TẮT", Color3.
 
 do
 	local note = Instance.new("TextLabel")
-	note.Size = UDim2.new(1, -20, 0, 46)
+	note.Size = UDim2.new(1, -20, 0, 62)
 	note.Position = UDim2.new(0, 10, 0, 180)
 	note.BackgroundColor3 = Color3.fromRGB(235, 241, 252)
-	note.Text = "Ngắt lướt gần: Đứng trong tầm này sẽ kìm lướt để đánh thường (tự miễn trừ 0.5s khi tung E/R); lùi ra khỏi tầm tự lướt lại."
+	note.Text = "Ngắn E (stud): Chỉnh cự ly quăng tối đa (vd: 6-12 là quăng rất ngắn).\nHãm (0.1-0.98): Độ gắt triệt lực quăng.\nNgắt lướt gần: Đứng trong tầm sẽ kìm lướt để đánh thường (miễn trừ 0.5s khi tung E/R)."
 	note.TextColor3 = Color3.fromRGB(45, 65, 110)
 	note.Font = Enum.Font.Gotham
 	note.TextSize = 11
@@ -396,24 +366,7 @@ do
 	Instance.new("UICorner", note).CornerRadius = UDim.new(0, 6)
 end
 
--- TAB 2: NARU
-makeLabel(UI.pageNaru, 8, "Chế độ NARU:")
-UI.naruPanelToggleBtn = makeSmallBtn(UI.pageNaru, 144, 8, 212, "TẮT", Color3.fromRGB(130, 145, 175))
-
-makeLabel(UI.pageNaru, 42, "Gán chiêu Hút:")
-UI.selectKeyBtn = makeSmallBtn(UI.pageNaru, 144, 42, 98, "Phím: F (Đổi)", Color3.fromRGB(30, 110, 230))
-UI.pickUiBtn    = makeSmallBtn(UI.pageNaru, 248, 42, 108, "Gán nút chạm", Color3.fromRGB(20, 150, 110))
-
-makeLabel(UI.pageNaru, 76, "CD (s) / Cự ly:")
-UI.cdBox        = makeInputBox(UI.pageNaru, 144, 76, 46, tostring(S.pullCooldown))
-UI.stickDistBox = makeInputBox(UI.pageNaru, 196, 76, 46, tostring(S.stickDistance))
-UI.testPullBtn  = makeSmallBtn(UI.pageNaru, 248, 76, 108, "Test Hút Ngay", Color3.fromRGB(30, 110, 230))
-
-makeLabel(UI.pageNaru, 110, "Tầm / Tốc Hút:")
-UI.pullRangeBox = makeInputBox(UI.pageNaru, 144, 110, 102, tostring(S.pullMaxRange))
-UI.pullSpeedBox = makeInputBox(UI.pageNaru, 254, 110, 102, tostring(S.pullSpeed))
-
--- TAB 3: CHUNG
+-- TAB 2: CHUNG
 makeLabel(UI.pageChung, 8, "Đón đầu Hướng:")
 UI.aimLeadBox   = makeInputBox(UI.pageChung, 144, 8, 96, tostring(S.aimLeadBase))
 UI.aimPresetBtn = makeSmallBtn(UI.pageChung, 246, 8, 110, S.AIM_PRESETS[S.aimPresetIndex].label, Color3.fromRGB(30, 110, 230))
@@ -941,24 +894,32 @@ UserInputService.TouchPinch:Connect(function(_, scale, _, state)
 end)
 
 -- =========================================================================
--- CƠ CHẾ TAKI: BẮT E XA -> HÃM NÉM -> BẮT R XA + NGẮT LƯỚT GẦN
+-- CƠ CHẾ TAKI: BẮT E XA -> HÃM QUĂNG E NGẮN -> BẮT R XA + NGẮT LƯỚT GẦN
 -- =========================================================================
 function F.updateTakiVisual()
 	if S.isEControlActive then
-		UI.takiTopBtn.Text = "HÃM E->R!"
+		UI.takiTopBtn.Text = S.eThrowDetected and "HÃM QUĂNG!" or "CHỜ QUĂNG"
 		UI.takiTopBtn.BackgroundColor3 = Color3.fromRGB(235, 130, 20)
 	else
 		UI.takiTopBtn.Text = S.takiEnabled and "TAKI: ON" or "TAKI: OFF"
 		UI.takiTopBtn.BackgroundColor3 = S.takiEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
 	end
-	UI.takiPanelToggleBtn.Text = S.takiEnabled and "ĐANG BẬT (E xa + Hãm + R xa)" or "TẮT (Bật sẽ tự tắt Hướng)"
+	UI.takiPanelToggleBtn.Text = S.takiEnabled and "ĐANG BẬT (E xa + Quăng ngắn + R xa)" or "TẮT (Bật sẽ tự tắt Hướng)"
 	UI.takiPanelToggleBtn.BackgroundColor3 = S.takiEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
+end
+
+function F.resetEControl()
+	S.isEControlActive = false
+	S.eThrowDetected = false
+	S.eThrowStartTime = 0
+	S.eTargetModel = nil
+	F.updateTakiVisual()
 end
 
 -- Ngắt lướt tự động khi đứng gần mục tiêu (có miễn trừ 0.5s sau khi bấm E/R)
 function F.applyCloseRangeAntiDash(myChar, hum, myRoot)
 	if not S.antiDashCloseEnabled or not S.isLocked or not S.lockedTarget then return false end
-	if S.isPullingToTarget or S.isEControlActive or os.clock() < S.takiSkillGraceUntil then return false end
+	if S.isEControlActive or os.clock() < S.takiSkillGraceUntil then return false end
 	if not F.isTargetAlive(S.lockedTarget, myChar) then return false end
 
 	local targetRoot = F.getModelRootPart(S.lockedTarget)
@@ -1027,21 +988,25 @@ function F.performTakiGapClose(maxRange, stickDist)
 	return true
 end
 
-function F.startEThrowControl(targetModel)
+function F.startEThrowControl(targetModel, forceThrowPhase)
 	if not S.takiEnabled then return end
 	local myChar, _, myRoot = F.getCharacterParts()
 	if not myChar or not myRoot or not F.isTargetAlive(targetModel, myChar) then return end
+
+	local now = os.clock()
 	S.eArmedUntil = 0
 	S.isEControlActive = true
-	S.eControlStartTime = os.clock()
+	S.eControlStartTime = now
 	S.eTargetModel = targetModel
+	S.eThrowDetected = forceThrowPhase == true
+	S.eThrowStartTime = forceThrowPhase and now or 0
 	F.updateTakiVisual()
 end
 
 function F.onTakiETriggered()
 	if not S.takiEnabled then return end
 	local now = os.clock()
-	S.eArmedUntil = now + 2.4
+	S.eArmedUntil = now + 2.8
 	S.takiSkillGraceUntil = now + 0.5
 	if (now - S.lastTakiELunge) >= 0.45 then
 		S.lastTakiELunge = now
@@ -1053,9 +1018,9 @@ function F.onTakiRTriggered()
 	if not S.takiEnabled then return end
 	local now = os.clock()
 	S.takiSkillGraceUntil = now + 0.5
-	-- Không tắt hãm E ngay lập tức: giữ hãm vận tốc địch thêm 0.18s trong lúc lao vào bắt R
+	-- Giữ hãm vận tốc địch thêm 0.2s trong lúc lao vào bắt R, không kéo ngược nhân vật mình
 	if S.isEControlActive then
-		S.eDampenOnlyUntil = now + 0.18
+		S.eDampenOnlyUntil = now + 0.20
 	end
 	if (now - S.lastTakiRLunge) >= 0.45 then
 		S.lastTakiRLunge = now
@@ -1066,59 +1031,116 @@ end
 function F.stepEThrowControl(dt)
 	if not S.isEControlActive then return end
 	local now = os.clock()
-	local elapsed = now - S.eControlStartTime
-	if elapsed >= S.eControlDuration or not S.takiEnabled then
-		S.isEControlActive = false
-		S.eTargetModel = nil
-		F.updateTakiVisual()
+
+	if not S.takiEnabled then
+		F.resetEControl()
+		return
+	end
+
+	-- Pha 1: chờ mục tiêu bị quăng ra (nếu quá hạn mà chưa quăng thì dừng)
+	if not S.eThrowDetected and (now - S.eControlStartTime) >= S.eHoldMaxWait then
+		F.resetEControl()
+		return
+	end
+
+	-- Pha 2: đã quăng -> duy trì hãm trong eThrowBrakeDuration rồi kết thúc
+	if S.eThrowDetected and (now - S.eThrowStartTime) >= S.eThrowBrakeDuration then
+		F.resetEControl()
 		return
 	end
 
 	local myChar, hum, myRoot = F.getCharacterParts()
 	if not myChar or not hum or not myRoot or hum.Health <= 0 then
-		S.isEControlActive = false
-		S.eTargetModel = nil
-		F.updateTakiVisual()
+		F.resetEControl()
 		return
 	end
 
-	local target = F.isTargetAlive(S.eTargetModel, myChar) and S.eTargetModel or (F.isTargetAlive(S.lockedTarget, myChar) and S.lockedTarget or nil)
+	local target = F.isTargetAlive(S.eTargetModel, myChar) and S.eTargetModel
+		or (F.isTargetAlive(S.lockedTarget, myChar) and S.lockedTarget or nil)
 	if not target then
-		S.isEControlActive = false
-		S.eTargetModel = nil
-		F.updateTakiVisual()
+		F.resetEControl()
 		return
 	end
 
 	local targetRoot = F.getModelRootPart(target)
-	if not targetRoot or elapsed < 0.04 then return end
+	if not targetRoot then return end
 
 	local myPos = myRoot.Position
 	local targetPos = targetRoot.Position
 	local flatVec = Vector3.new(targetPos.X - myPos.X, 0, targetPos.Z - myPos.Z)
 	local dist = flatVec.Magnitude
-	local flatDir = (dist > 0.05) and flatVec.Unit or Vector3.new(myRoot.CFrame.LookVector.X, 0, myRoot.CFrame.LookVector.Z).Unit
+	local flatDir = (dist > 0.05) and flatVec.Unit
+		or Vector3.new(myRoot.CFrame.LookVector.X, 0, myRoot.CFrame.LookVector.Z).Unit
 
 	local tVel = targetRoot.AssemblyLinearVelocity
-	local outwardSpeed = Vector3.new(tVel.X, 0, tVel.Z):Dot(flatDir)
+	local flatVel = Vector3.new(tVel.X, 0, tVel.Z)
+	local outwardSpeed = flatVel:Dot(flatDir)
 
-	-- Luôn hãm lực văng của địch (kể cả trong 0.18s sau khi vừa bấm R)
-	if dist >= (S.eCatchDistance * 0.65) and outwardSpeed > 3 then
-		local retainRatio = math.clamp(1 - (S.eThrowDampen * math.min(dt * 16, 0.88)), 0.12, 0.95)
-		targetRoot.AssemblyLinearVelocity = Vector3.new(tVel.X * retainRatio, tVel.Y, tVel.Z * retainRatio)
+	-- Phát hiện đúng thời điểm mục tiêu bắt đầu bị quăng ra khỏi tay
+	if not S.eThrowDetected then
+		if outwardSpeed > 8 or (dist > (S.takiEStick + 2.2) and outwardSpeed > 3.5) then
+			S.eThrowDetected = true
+			S.eThrowStartTime = now
+			F.updateTakiVisual()
+		else
+			return
+		end
 	end
 
-	-- Chỉ kéo nhân vật mình bám tầm nếu chưa bấm R
-	if now >= S.eDampenOnlyUntil and dist > S.eCatchDistance then
-		local excess = dist - S.eCatchDistance
-		local stepDist = math.min(excess, excess * math.clamp(dt * 14, 0.15, 0.5) + 0.45)
-		local rayParams = RaycastParams.new()
-		rayParams.FilterType = Enum.RaycastFilterType.Exclude
-		rayParams.FilterDescendantsInstances = { myChar, target }
-		local wallHit = workspace:Raycast(myPos, flatDir * (stepDist + 1.8), rayParams)
-		if not wallHit then
-			local nextPos = myPos + flatDir * stepDist
-			myRoot.CFrame = CFrame.lookAt(nextPos, Vector3.new(targetPos.X, nextPos.Y, targetPos.Z))
+	-- 1) Giảm trực tiếp lực đẩy BodyVelocity / LinearVelocity trên mục tiêu nếu đang đẩy ra xa
+	local moverScale = math.clamp(1 - S.eThrowDampen, 0.05, 0.90)
+	for _, child in ipairs(targetRoot:GetChildren()) do
+		if child:IsA("BodyVelocity") then
+			local bvFlat = Vector3.new(child.Velocity.X, 0, child.Velocity.Z)
+			if bvFlat:Dot(flatDir) > 4 then
+				child.Velocity = Vector3.new(child.Velocity.X * moverScale, child.Velocity.Y, child.Velocity.Z * moverScale)
+			end
+		elseif child:IsA("LinearVelocity") then
+			local lvFlat = Vector3.new(child.VectorVelocity.X, 0, child.VectorVelocity.Z)
+			if lvFlat:Dot(flatDir) > 4 then
+				child.VectorVelocity = Vector3.new(child.VectorVelocity.X * moverScale, child.VectorVelocity.Y, child.VectorVelocity.Z * moverScale)
+			end
+		end
+	end
+
+	-- 2) Hãm thành phần vận tốc văng ra xa của mục tiêu
+	if outwardSpeed > 1.5 then
+		local sideVel = flatVel - (flatDir * outwardSpeed)
+		local brakeFactor
+		if dist >= S.eThrowMaxDist then
+			-- Đã chạm mốc cự ly quăng ngắn -> triệt gần như toàn bộ lực văng tiếp
+			brakeFactor = math.clamp((1 - S.eThrowDampen) * 0.2, 0.02, 0.25)
+		else
+			-- Đang bay trong khoảng cho phép -> hãm dần để quăng ngắn lại
+			brakeFactor = math.clamp(1 - (S.eThrowDampen * math.min(dt * 20, 0.92)), 0.06, 0.92)
+		end
+		local newFlatVel = sideVel + (flatDir * (outwardSpeed * brakeFactor))
+		targetRoot.AssemblyLinearVelocity = Vector3.new(newFlatVel.X, tVel.Y, newFlatVel.Z)
+	end
+
+	-- 3) Nếu mục tiêu văng quá cự ly Ngắn E: ghìm vị trí mục tiêu lại đúng tầm (và bám nhẹ nếu server ghi đè)
+	if dist > S.eThrowMaxDist then
+		local clampedPos = Vector3.new(
+			myPos.X + flatDir.X * S.eThrowMaxDist,
+			targetPos.Y,
+			myPos.Z + flatDir.Z * S.eThrowMaxDist
+		)
+		local targetRot = targetRoot.CFrame - targetRoot.CFrame.Position
+		targetRoot.CFrame = CFrame.new(clampedPos) * targetRot
+
+		if now >= S.eDampenOnlyUntil then
+			local excess = dist - S.eThrowMaxDist
+			if excess > 1.2 then
+				local stepDist = math.min(excess, excess * math.clamp(dt * 12, 0.12, 0.45) + 0.35)
+				local rayParams = RaycastParams.new()
+				rayParams.FilterType = Enum.RaycastFilterType.Exclude
+				rayParams.FilterDescendantsInstances = { myChar, target }
+				local wallHit = workspace:Raycast(myPos, flatDir * (stepDist + 1.6), rayParams)
+				if not wallHit then
+					local nextPos = myPos + flatDir * stepDist
+					myRoot.CFrame = CFrame.lookAt(nextPos, Vector3.new(targetPos.X, nextPos.Y, targetPos.Z))
+				end
+			end
 		end
 	end
 end
@@ -1135,7 +1157,7 @@ function F.watchTargetForEGrab(targetModel)
 		local prevHp = targetHum.Health
 		table.insert(S.targetWatchConns, targetHum.HealthChanged:Connect(function(newHp)
 			if newHp < prevHp and newHp > 0 and os.clock() <= S.eArmedUntil then
-				F.startEThrowControl(targetModel)
+				F.startEThrowControl(targetModel, false)
 			end
 			prevHp = newHp
 		end))
@@ -1145,7 +1167,7 @@ function F.watchTargetForEGrab(targetModel)
 		table.insert(S.targetWatchConns, targetRoot.ChildAdded:Connect(function(child)
 			if os.clock() <= S.eArmedUntil then
 				if child:IsA("BodyVelocity") or child:IsA("LinearVelocity") or child:IsA("Weld") or child:IsA("WeldConstraint") then
-					F.startEThrowControl(targetModel)
+					F.startEThrowControl(targetModel, false)
 				end
 			end
 		end))
@@ -1153,7 +1175,7 @@ function F.watchTargetForEGrab(targetModel)
 end
 
 -- =========================================================================
--- CAMERA & NARU (HÚT F ÁP SÁT RỒI TUNG CHIÊU ĐÚNG NÚT)
+-- CAMERA & GẮN NÚT CẢM ỨNG CHO TAKI (E / R)
 -- =========================================================================
 function F.applyZoomDistance(dist)
 	S.currentZoom = math.clamp(dist, 6, S.maxZoomLimit)
@@ -1185,28 +1207,6 @@ function F.computeLockCameraCFrame(myChar, myRoot, targetRoot)
 	return CFrame.lookAt(desiredCamPos, focusPoint)
 end
 
-function F.resolveRealSkillButton(guiObj)
-	local curr = guiObj
-	local best = nil
-	while curr and curr ~= playerGui and not curr:IsDescendantOf(UI.gui) do
-		if curr:IsA("GuiButton") then
-			local sz = curr.AbsoluteSize
-			if sz.X >= 18 and sz.Y >= 18 and sz.X <= 190 and sz.Y <= 190 then best = curr end
-		end
-		curr = curr.Parent
-	end
-	if best then return best end
-	curr = guiObj
-	while curr and curr ~= playerGui and not curr:IsDescendantOf(UI.gui) do
-		if curr:IsA("GuiObject") then
-			local sz = curr.AbsoluteSize
-			if sz.X >= 24 and sz.Y >= 24 and sz.X <= 150 and sz.Y <= 150 then return curr end
-		end
-		curr = curr.Parent
-	end
-	return nil
-end
-
 function F.isButtonMatchingSkillKey(btn, keyLower)
 	local sz = btn.AbsoluteSize
 	if sz.X < 18 or sz.Y < 18 or sz.X > 190 or sz.Y > 190 then return false end
@@ -1223,252 +1223,14 @@ function F.isButtonMatchingSkillKey(btn, keyLower)
 		or (string.find(nameLower, "key" .. keyLower, 1, true) ~= nil)
 end
 
-function F.refreshAutoDetectedSkillButton()
-	S.autoDetectedSkillButton = nil
-	local keyLower = string.lower(S.boundSkillKeyName)
-	for _, obj in ipairs(playerGui:GetDescendants()) do
-		if obj:IsA("GuiButton") and not obj:IsDescendantOf(UI.gui) and F.isButtonMatchingSkillKey(obj, keyLower) then
-			S.autoDetectedSkillButton = obj
-			break
-		end
-	end
-end
-
-function F.getActiveSkillButton()
-	if S.manuallyBoundButton and S.manuallyBoundButton.Parent then return S.manuallyBoundButton end
-	if S.autoDetectedSkillButton and S.autoDetectedSkillButton.Parent then return S.autoDetectedSkillButton end
-	F.refreshAutoDetectedSkillButton()
-	return S.autoDetectedSkillButton
-end
-
-function F.updatePullTouchShield()
-	local btn = F.getActiveSkillButton()
-	local canShield = S.naruEnabled
-		and S.isLocked
-		and S.lockedTarget ~= nil
-		and not S.isPickingSkillButton
-		and not S.isPullingToTarget
-		and not S.bypassPullHook
-		and btn ~= nil
-		and btn.Visible
-		and (os.clock() - S.lastPullTime) >= S.pullCooldown
-
-	if canShield then
-		local myChar, _, myRoot = F.getCharacterParts()
-		local targetRoot = F.getModelRootPart(S.lockedTarget)
-		if myRoot and targetRoot and F.isTargetAlive(S.lockedTarget, myChar) then
-			local flatDist = Vector3.new(targetRoot.Position.X - myRoot.Position.X, 0, targetRoot.Position.Z - myRoot.Position.Z).Magnitude
-			if flatDist > (S.stickDistance + 0.5) and flatDist <= S.pullMaxRange then
-				local absPos = btn.AbsolutePosition
-				local absSize = btn.AbsoluteSize
-				if absSize.X >= 18 and absSize.Y >= 18 then
-					local inset = GuiService:GetGuiInset()
-					local hostGui = btn:FindFirstAncestorWhichIsA("ScreenGui")
-					local ox = (hostGui and hostGui.IgnoreGuiInset) and 0 or inset.X
-					local oy = (hostGui and hostGui.IgnoreGuiInset) and 0 or inset.Y
-					UI.pullTouchShield.Position = UDim2.fromOffset(absPos.X + ox, absPos.Y + oy)
-					UI.pullTouchShield.Size = UDim2.fromOffset(absSize.X, absSize.Y)
-					UI.pullTouchShield.Visible = true
-					return
-				end
-			end
-		end
-	end
-	UI.pullTouchShield.Visible = false
-end
-
-function F.fireSkillButtonExact(btn)
-	if not btn or not btn.Parent then return end
-	local firedDirect = false
-	if firesignal then
-		for _, sigName in ipairs({ "MouseButton1Down", "MouseButton1Click", "Activated", "TouchTap" }) do
-			local ok, sig = pcall(function() return btn[sigName] end)
-			if ok and sig and pcall(firesignal, sig) then firedDirect = true end
-		end
-	end
-	if not firedDirect and getconnections then
-		for _, sigName in ipairs({ "MouseButton1Down", "MouseButton1Click", "Activated", "TouchTap" }) do
-			local ok, sig = pcall(function() return btn[sigName] end)
-			if ok and sig then
-				for _, conn in ipairs(getconnections(sig)) do
-					pcall(function() conn:Fire() end)
-					firedDirect = true
-				end
-			end
-		end
-	end
-	if not firedDirect and VirtualInputManager then
-		local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
-		local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5
-		pcall(function()
-			VirtualInputManager:SendTouchEvent(99, 0, cx, cy)
-			task.delay(0.03, function() VirtualInputManager:SendTouchEvent(99, 2, cx, cy) end)
-		end)
-	end
-end
-
-function F.releaseDelayedSkill()
-	local btn = S.pendingSkillBtn
-	local key = S.pendingSkillKey
-	S.pendingSkillBtn = nil
-	S.pendingSkillKey = nil
-	S.bypassPullHook = true
-	UI.pullTouchShield.Visible = false
-
-	RunService.Heartbeat:Wait()
-
-	if btn and btn.Parent then
-		F.fireSkillButtonExact(btn)
-	elseif key then
-		if VirtualInputManager then
-			pcall(function()
-				VirtualInputManager:SendKeyEvent(true, key, false, game)
-				task.delay(0.03, function() VirtualInputManager:SendKeyEvent(false, key, false, game) end)
-			end)
-		elseif keypress then
-			pcall(function()
-				keypress(key.Value)
-				task.delay(0.03, function() if keyrelease then keyrelease(key.Value) end end)
-			end)
-		end
-	end
-
-	task.delay(0.12, function() S.bypassPullHook = false end)
-end
-
-function F.finishPullAndCast(shouldCastSkill)
-	if not S.isPullingToTarget then return end
-	S.isPullingToTarget = false
-
-	local myChar, _, myRoot = F.getCharacterParts()
-	if myRoot then
-		myRoot.AssemblyLinearVelocity = Vector3.zero
-		myRoot.AssemblyAngularVelocity = Vector3.zero
-		if myChar and F.isTargetAlive(S.lockedTarget, myChar) then
-			local targetRoot = F.getModelRootPart(S.lockedTarget)
-			if targetRoot then
-				local aimPos = F.getPredictedAimPosition(myRoot.Position, targetRoot)
-				myRoot.CFrame = CFrame.lookAt(myRoot.Position, Vector3.new(aimPos.X, myRoot.Position.Y, aimPos.Z))
-			end
-		end
-	end
-
-	if shouldCastSkill then
-		task.spawn(F.releaseDelayedSkill)
-	else
-		S.pendingSkillBtn = nil
-		S.pendingSkillKey = nil
-	end
-end
-
-function F.tryStartPullToLockedTarget(ignoreCooldown, sourceBtn, sourceKey)
-	if S.isPullingToTarget then return true end
-	if not S.isLocked or not S.naruEnabled or not S.lockedTarget then return false end
-
-	local now = os.clock()
-	if not ignoreCooldown and (now - S.lastPullTime) < S.pullCooldown then return false end
-
-	local myChar, hum, myRoot = F.getCharacterParts()
-	if not myRoot or not hum or hum.Health <= 0 or not F.isTargetAlive(S.lockedTarget, myChar) then return false end
-	local targetRoot = F.getModelRootPart(S.lockedTarget)
-	if not targetRoot then return false end
-
-	local flatDist = Vector3.new(targetRoot.Position.X - myRoot.Position.X, 0, targetRoot.Position.Z - myRoot.Position.Z).Magnitude
-	if flatDist > S.pullMaxRange or flatDist <= (S.stickDistance + 0.5) then return false end
-
-	if not ignoreCooldown then S.lastPullTime = now end
-	for _, mover in ipairs(myRoot:GetChildren()) do
-		if mover:IsA("BodyVelocity") or mover:IsA("LinearVelocity") then mover:Destroy() end
-	end
-
-	myRoot.AssemblyLinearVelocity = Vector3.zero
-	myRoot.AssemblyAngularVelocity = Vector3.zero
-	S.isPullingToTarget = true
-	S.pullStartTime = now
-	S.pendingSkillBtn = sourceBtn
-	S.pendingSkillKey = sourceKey
-	UI.pullTouchShield.Visible = false
-	hum.AutoRotate = false
-	return true
-end
-
-UI.pullTouchShield.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-		local btn = F.getActiveSkillButton()
-		if not F.tryStartPullToLockedTarget(false, btn, nil) then
-			S.pendingSkillBtn = btn
-			S.pendingSkillKey = nil
-			task.spawn(F.releaseDelayedSkill)
-		end
-	end
-end)
-
-function F.stepPullToTarget(dt)
-	if not S.isPullingToTarget then return end
-	if (os.clock() - S.pullStartTime) >= S.pullMaxDuration then F.finishPullAndCast(true) return end
-
-	local myChar, hum, myRoot = F.getCharacterParts()
-	if not myChar or not hum or not myRoot or hum.Health <= 0 or not S.isLocked or not F.isTargetAlive(S.lockedTarget, myChar) then
-		F.finishPullAndCast(true)
-		return
-	end
-	local targetRoot = F.getModelRootPart(S.lockedTarget)
-	if not targetRoot then F.finishPullAndCast(true) return end
-
-	local predictedTargetPos = targetRoot.Position + S.smoothedTargetVel * 0.08
-	local myPos = myRoot.Position
-	local flatVec = Vector3.new(predictedTargetPos.X - myPos.X, 0, predictedTargetPos.Z - myPos.Z)
-	local dist = flatVec.Magnitude
-	if dist <= (S.stickDistance + 0.35) then F.finishPullAndCast(true) return end
-
-	local flatDir = flatVec.Unit
-	local moveStep = math.min(math.max(0, dist - S.stickDistance), S.pullSpeed * dt)
-
-	local yDiff = predictedTargetPos.Y - myPos.Y
-	local nextY = myPos.Y
-	if math.abs(yDiff) > 1.5 and math.abs(yDiff) < 35 then
-		nextY = myPos.Y + yDiff * math.clamp(moveStep / math.max(dist, 0.1), 0, 1)
-	end
-
-	local rayParams = RaycastParams.new()
-	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.FilterDescendantsInstances = { myChar, S.lockedTarget }
-	local wallHit = workspace:Raycast(myPos, flatDir * (moveStep + 1.5), rayParams)
-
-	myRoot.AssemblyLinearVelocity = Vector3.zero
-	myRoot.AssemblyAngularVelocity = Vector3.zero
-
-	if wallHit then
-		local safePos = wallHit.Position - flatDir * 1.2
-		myRoot.CFrame = CFrame.lookAt(Vector3.new(safePos.X, nextY, safePos.Z), Vector3.new(predictedTargetPos.X, nextY, predictedTargetPos.Z))
-		F.finishPullAndCast(true)
-		return
-	end
-
-	local nextPos = Vector3.new(myPos.X + flatDir.X * moveStep, nextY, myPos.Z + flatDir.Z * moveStep)
-	myRoot.CFrame = CFrame.lookAt(nextPos, Vector3.new(predictedTargetPos.X, nextPos.Y, predictedTargetPos.Z))
-
-	if S.camAssist then camera.CFrame = F.computeLockCameraCFrame(myChar, myRoot, targetRoot) end
-	if (dist - moveStep) <= (S.stickDistance + 0.35) then F.finishPullAndCast(true) end
-end
-
 function F.attachTriggerToGuiButton(btn)
 	if not btn:IsA("GuiButton") or btn:IsDescendantOf(UI.gui) or S.hookedButtons[btn] then return end
 	S.hookedButtons[btn] = true
-	if F.isButtonMatchingSkillKey(btn, string.lower(S.boundSkillKeyName)) then
-		S.autoDetectedSkillButton = btn
-	end
 	btn.InputBegan:Connect(function(input)
-		if S.isPickingSkillButton or S.bypassPullHook then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			if S.takiEnabled then
 				if F.isButtonMatchingSkillKey(btn, "e") then F.onTakiETriggered()
 				elseif F.isButtonMatchingSkillKey(btn, "r") then F.onTakiRTriggered() end
-			end
-			if S.naruEnabled then
-				if btn == S.manuallyBoundButton or F.isButtonMatchingSkillKey(btn, string.lower(S.boundSkillKeyName)) then
-					F.tryStartPullToLockedTarget(false, btn, nil)
-				end
 			end
 		end
 	end)
@@ -1478,7 +1240,6 @@ for _, obj in ipairs(playerGui:GetDescendants()) do F.attachTriggerToGuiButton(o
 playerGui.DescendantAdded:Connect(F.attachTriggerToGuiButton)
 
 function F.bindSkillKeyInterceptor()
-	ContextActionService:UnbindAction("PreSkillLockPull")
 	ContextActionService:UnbindAction("PreTakiEWatcher")
 	ContextActionService:UnbindAction("PreTakiRWatcher")
 
@@ -1491,17 +1252,6 @@ function F.bindSkillKeyInterceptor()
 		if state == Enum.UserInputState.Begin and S.takiEnabled then F.onTakiRTriggered() end
 		return Enum.ContextActionResult.Pass
 	end, false, 3498, Enum.KeyCode.R)
-
-	local keyCode = Enum.KeyCode[S.boundSkillKeyName]
-	if not keyCode then return end
-	ContextActionService:BindActionAtPriority("PreSkillLockPull", function(_, state)
-		if state == Enum.UserInputState.Begin and not S.bypassPullHook and S.naruEnabled then
-			if F.tryStartPullToLockedTarget(false, nil, keyCode) then
-				return Enum.ContextActionResult.Sink
-			end
-		end
-		return Enum.ContextActionResult.Pass
-	end, false, 3500, keyCode)
 end
 
 -- =========================================================================
@@ -1707,38 +1457,27 @@ RunService.Heartbeat:Connect(function(dt)
 		F.updateESP()
 	end
 
+	-- Dự phòng: nếu mục tiêu văng ra nhanh trong lúc đang bật eArmedUntil mà chưa kích hoạt watchTarget
 	if S.takiEnabled and not S.isEControlActive and now <= S.eArmedUntil and S.lockedTarget then
 		local myChar, _, myRoot = F.getCharacterParts()
 		if myChar and myRoot and F.isTargetAlive(S.lockedTarget, myChar) then
 			local targetRoot = F.getModelRootPart(S.lockedTarget)
 			if targetRoot and (targetRoot.Position - myRoot.Position).Magnitude <= (S.takiERange + 6) then
-				if targetRoot.AssemblyLinearVelocity.Magnitude > 15 then
-					F.startEThrowControl(S.lockedTarget)
+				local flatVec = Vector3.new(targetRoot.Position.X - myRoot.Position.X, 0, targetRoot.Position.Z - myRoot.Position.Z)
+				local flatDir = (flatVec.Magnitude > 0.05) and flatVec.Unit or myRoot.CFrame.LookVector
+				local outSpd = Vector3.new(targetRoot.AssemblyLinearVelocity.X, 0, targetRoot.AssemblyLinearVelocity.Z):Dot(flatDir)
+				if outSpd > 12 then
+					F.startEThrowControl(S.lockedTarget, true)
 				end
 			end
 		end
 	end
 
 	F.stepEThrowControl(dt)
-	F.stepPullToTarget(dt)
-	F.updatePullTouchShield()
-
-	local remaining = S.pullCooldown - (now - S.lastPullTime)
-	if S.isPullingToTarget then
-		UI.naruTopBtn.Text = "ĐANG HÚT!"
-		UI.naruTopBtn.BackgroundColor3 = Color3.fromRGB(235, 130, 20)
-	elseif S.naruEnabled and remaining > 0 then
-		UI.naruTopBtn.Text = string.format("CD: %.1fs", remaining)
-		UI.naruTopBtn.BackgroundColor3 = Color3.fromRGB(130, 145, 175)
-	else
-		UI.naruTopBtn.Text = S.naruEnabled and ("NARU [" .. S.boundSkillKeyName .. "]") or "NARU: OFF"
-		UI.naruTopBtn.BackgroundColor3 = S.naruEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
-	end
-
 	F.enforceCharacterFacing()
 
 	local myChar, hum, myRoot = F.getCharacterParts()
-	if not myRoot or not hum or hum.Health <= 0 or S.isPullingToTarget then return end
+	if not myRoot or not hum or hum.Health <= 0 then return end
 
 	local isDashSuppressed = F.applyCloseRangeAntiDash(myChar, hum, myRoot)
 
@@ -1808,37 +1547,18 @@ function F.setStrictDirection(state)
 	F.syncCameraControl()
 end
 
-function F.setNaruState(state)
-	S.naruEnabled = state
-	UI.naruPanelToggleBtn.Text = S.naruEnabled and "ĐANG BẬT (Hút F áp sát)" or "TẮT"
-	UI.naruPanelToggleBtn.BackgroundColor3 = S.naruEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
-	if not S.naruEnabled then
-		UI.pullTouchShield.Visible = false
-		F.finishPullAndCast(false)
-	elseif S.takiEnabled then
-		S.takiEnabled = false
-		S.isEControlActive = false
-		S.eTargetModel = nil
+function F.setTakiState(state)
+	S.takiEnabled = state
+	if not S.takiEnabled then
+		F.resetEControl()
+	else
+		if S.strictDirection then F.setStrictDirection(false) end
 		F.updateTakiVisual()
 	end
 end
 
-function F.setTakiState(state)
-	S.takiEnabled = state
-	if not S.takiEnabled then
-		S.isEControlActive = false
-		S.eTargetModel = nil
-	else
-		if S.naruEnabled then F.setNaruState(false) end
-		if S.strictDirection then F.setStrictDirection(false) end
-	end
-	F.updateTakiVisual()
-end
-
 UI.takiTopBtn.MouseButton1Click:Connect(function() F.setTakiState(not S.takiEnabled) end)
 UI.takiPanelToggleBtn.MouseButton1Click:Connect(function() F.setTakiState(not S.takiEnabled) end)
-UI.naruTopBtn.MouseButton1Click:Connect(function() F.setNaruState(not S.naruEnabled) end)
-UI.naruPanelToggleBtn.MouseButton1Click:Connect(function() F.setNaruState(not S.naruEnabled) end)
 UI.lockBtn.MouseButton1Click:Connect(function() F.setLockState(not S.isLocked, false) end)
 
 UI.autoLockBtn.MouseButton1Click:Connect(function()
@@ -1877,18 +1597,18 @@ UI.takiRStickBox.FocusLost:Connect(function()
 	S.takiRStick = math.clamp(tonumber(UI.takiRStickBox.Text) or 5.0, 2.0, 15.0)
 	UI.takiRStickBox.Text = tostring(S.takiRStick)
 end)
-UI.eCatchDistBox.FocusLost:Connect(function()
-	S.eCatchDistance = math.clamp(tonumber(UI.eCatchDistBox.Text) or 8.0, 3.0, 25.0)
-	UI.eCatchDistBox.Text = tostring(S.eCatchDistance)
+UI.eThrowMaxDistBox.FocusLost:Connect(function()
+	S.eThrowMaxDist = math.clamp(tonumber(UI.eThrowMaxDistBox.Text) or 12.0, 3.0, 35.0)
+	UI.eThrowMaxDistBox.Text = tostring(S.eThrowMaxDist)
 end)
 UI.eDampenBox.FocusLost:Connect(function()
-	S.eThrowDampen = math.clamp(tonumber(UI.eDampenBox.Text) or 0.85, 0.1, 0.95)
+	S.eThrowDampen = math.clamp(tonumber(UI.eDampenBox.Text) or 0.85, 0.10, 0.98)
 	UI.eDampenBox.Text = tostring(S.eThrowDampen)
 end)
 UI.testECatchBtn.MouseButton1Click:Connect(function()
 	if not S.takiEnabled then F.setTakiState(true) end
 	if not S.isLocked then F.setLockState(true, true) end
-	if S.lockedTarget then F.startEThrowControl(S.lockedTarget) end
+	if S.lockedTarget then F.startEThrowControl(S.lockedTarget, true) end
 end)
 UI.antiDashRangeBox.FocusLost:Connect(function()
 	S.antiDashCloseRange = math.clamp(tonumber(UI.antiDashRangeBox.Text) or 10, 4, 30)
@@ -1898,46 +1618,6 @@ UI.antiDashToggleBtn.MouseButton1Click:Connect(function()
 	S.antiDashCloseEnabled = not S.antiDashCloseEnabled
 	UI.antiDashToggleBtn.Text = S.antiDashCloseEnabled and "BẬT" or "TẮT"
 	UI.antiDashToggleBtn.BackgroundColor3 = S.antiDashCloseEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
-end)
-
--- Tab NARU
-UI.pickUiBtn.MouseButton1Click:Connect(function()
-	S.isPickingSkillButton = not S.isPickingSkillButton
-	if S.isPickingSkillButton then
-		UI.pullTouchShield.Visible = false
-		UI.pickUiBtn.Text = "Chạm nút chiêu..."
-		UI.pickUiBtn.BackgroundColor3 = Color3.fromRGB(235, 130, 20)
-	else
-		UI.pickUiBtn.Text = S.manuallyBoundButton and ("Đã gán: " .. string.sub(S.manuallyBoundButton.Name, 1, 8)) or "Gán nút chạm"
-		UI.pickUiBtn.BackgroundColor3 = Color3.fromRGB(20, 150, 110)
-	end
-end)
-UI.selectKeyBtn.MouseButton1Click:Connect(function()
-	S.skillKeyIndex = (S.skillKeyIndex % #S.skillKeyList) + 1
-	S.boundSkillKeyName = S.skillKeyList[S.skillKeyIndex]
-	UI.selectKeyBtn.Text = "Phím: " .. S.boundSkillKeyName .. " (Đổi)"
-	F.refreshAutoDetectedSkillButton()
-	F.bindSkillKeyInterceptor()
-end)
-UI.cdBox.FocusLost:Connect(function()
-	S.pullCooldown = math.clamp(tonumber(UI.cdBox.Text) or 4.0, 0.1, 60)
-	UI.cdBox.Text = tostring(S.pullCooldown)
-end)
-UI.stickDistBox.FocusLost:Connect(function()
-	S.stickDistance = math.clamp(tonumber(UI.stickDistBox.Text) or 3.5, 1.5, 15)
-	UI.stickDistBox.Text = tostring(S.stickDistance)
-end)
-UI.pullRangeBox.FocusLost:Connect(function()
-	S.pullMaxRange = math.clamp(tonumber(UI.pullRangeBox.Text) or 55, 8, 300)
-	UI.pullRangeBox.Text = tostring(S.pullMaxRange)
-end)
-UI.pullSpeedBox.FocusLost:Connect(function()
-	S.pullSpeed = math.clamp(tonumber(UI.pullSpeedBox.Text) or 520, 60, 1200)
-	UI.pullSpeedBox.Text = tostring(S.pullSpeed)
-end)
-UI.testPullBtn.MouseButton1Click:Connect(function()
-	if not S.naruEnabled then F.setNaruState(true) end
-	F.tryStartPullToLockedTarget(true, nil, nil)
 end)
 
 -- Tab CHUNG
@@ -2018,37 +1698,17 @@ UI.lowGfxBtn.MouseButton1Click:Connect(function() F.setLowGraphics(not S.lowGfxE
 UI.netOptBtn.MouseButton1Click:Connect(function() F.applyNetOptimization(not S.netOptEnabled) end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if S.isPickingSkillButton and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-		local objects = playerGui:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)
-		for _, obj in ipairs(objects) do
-			if not obj:IsDescendantOf(UI.gui) then
-				local realBtn = F.resolveRealSkillButton(obj)
-				if realBtn then
-					S.manuallyBoundButton = realBtn
-					if realBtn:IsA("GuiButton") then F.attachTriggerToGuiButton(realBtn) end
-					S.isPickingSkillButton = false
-					UI.pickUiBtn.Text = "Đã gán: " .. string.sub(realBtn.Name, 1, 8)
-					UI.pickUiBtn.BackgroundColor3 = Color3.fromRGB(20, 150, 110)
-					return
-				end
-			end
-		end
-	end
 	if gameProcessed then return end
 	if input.KeyCode == S.LOCK_KEY then F.setLockState(not S.isLocked, false) end
 end)
 
 function F.onCharacterReady(char)
-	S.isEControlActive = false
-	S.eTargetModel = nil
 	S.takiSkillGraceUntil = 0
 	S.eDampenOnlyUntil = 0
 	S.smoothedTargetVel = Vector3.zero
 	S.rawTargetFlatVel = Vector3.zero
 	S.lastTrackedTarget = nil
-	UI.pullTouchShield.Visible = false
-	F.finishPullAndCast(false)
-	F.updateTakiVisual()
+	F.resetEControl()
 	F.setLockState(false, true)
 	local hum = char:WaitForChild("Humanoid", 5)
 	if hum then
