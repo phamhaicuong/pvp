@@ -1370,11 +1370,20 @@ function F.enforceCharacterFacing()
 	if not S.isLocked then return end
 
 	if not F.isTargetAlive(S.lockedTarget, myChar) then
-		S.lockedTarget = F.findBestTarget(S.autoLockEnabled and S.autoLockRange or nil, S.autoLockEnabled)
-		lockedTargetRef.Value = S.lockedTarget
-		F.watchTargetForEGrab(S.lockedTarget)
-		if S.lockedTarget then F.applyHighlight(S.lockedTarget)
-		else F.setLockState(false, true) return end
+		if S.autoLockEnabled then
+			S.lockedTarget = F.findBestTarget(S.autoLockRange, true)
+			lockedTargetRef.Value = S.lockedTarget
+			F.watchTargetForEGrab(S.lockedTarget)
+			if S.lockedTarget then
+				F.applyHighlight(S.lockedTarget)
+			else
+				F.setLockState(false, true)
+				return
+			end
+		else
+			F.setLockState(false, false)
+			return
+		end
 	end
 
 	local targetRoot = F.getModelRootPart(S.lockedTarget)
