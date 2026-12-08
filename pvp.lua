@@ -1,4 +1,5 @@
 local ContextActionService = game:GetService("ContextActionService")
+local GuiService = game:GetService("GuiService")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -103,6 +104,7 @@ local S = {
 	frameCounter = 0,
 	currentFps = 60,
 
+	isFixingTouch = false,
 	dragInput = nil,
 	dragStart = nil,
 	startPos = nil,
@@ -152,8 +154,8 @@ UI.espFolder.Parent = UI.gui
 -- =========================================================================
 UI.container = Instance.new("Frame")
 UI.container.Name = "LockContainer"
-UI.container.Size = UDim2.new(0, 417, 0, 38)
-UI.container.Position = UDim2.new(1, -429, 0.14, 0)
+UI.container.Size = UDim2.new(0, 478, 0, 38)
+UI.container.Position = UDim2.new(1, -490, 0.14, 0)
 UI.container.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
 UI.container.BorderSizePixel = 0
 UI.container.Active = true
@@ -196,7 +198,8 @@ UI.autoLockBtn = makeTopBtn(107, 56, "Auto: OFF",  Color3.fromRGB(130, 145, 175)
 UI.camBtn      = makeTopBtn(166, 52, "Cam: OFF",   Color3.fromRGB(130, 145, 175))
 UI.dirBtn      = makeTopBtn(221, 64, "Hướng: OFF", Color3.fromRGB(130, 145, 175))
 UI.takiTopBtn  = makeTopBtn(288, 76, "TAKI: OFF",  Color3.fromRGB(130, 145, 175))
-UI.drawerBtn   = makeTopBtn(367, 46, "Menu ▼",     Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
+UI.fixTouchBtn = makeTopBtn(367, 58, "Fix Cảm",    Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
+UI.drawerBtn   = makeTopBtn(428, 46, "Menu ▼",     Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
 
 -- =========================================================================
 -- NGĂN MỞ RỘNG 2 TAB: [ TAKI (Hãm E) ] | [ CHUNG ]
@@ -501,6 +504,97 @@ function F.getLivePingMs()
 		return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
 	end)
 	return (ok and type(val) == "number") and math.floor(val) or 0
+end
+
+-- =========================================================================
+-- FIX LỖI CẢM ỨNG / KẸT PINCH ZOOM MOBILE
+-- =========================================================================
+function F.fixTouchAndCamera()
+	if S.isFixingTouch then return end
+	S.isFixingTouch = true
+
+	UI.fixTouchBtn.Text = "Đang fix"
+	UI.fixTouchBtn.BackgroundColor3 = Color3.fromRGB(235, 130, 20)
+	UI.fixTouchBtn.TextColor3 = Color3.new(1, 1, 1)
+
+	-- 1) Xả toàn bộ trạng thái kéo thả / slider trong script
+	S.dragInput = nil
+	S.dragStart = nil
+	S.isDraggingEspSlider = false
+	UI.pageChung.ScrollingEnabled = true
+	UI.pageTaki.ScrollingEnabled = true
+
+	-- Bỏ focus TextBox nếu đang kẹt bàn phím/ô nhập
+	local focused = UserInputService:GetFocusedTextBox()
+	if focused then pcall(function() focused:ReleaseFocus() end) end
+
+	-- 2) Reset quyền điều khiển cảm ứng & chuột hệ thống
+	pcall(function() UserInputService.ModalEnabled = false end)
+	pcall(function() GuiService.TouchControlsEnabled = true end)
+
+	-- 3) Xóa bảng điểm chạm ảo bị kẹt trong PlayerModule.CameraModule của Roblox
+	pcall(function()
+		local ps = player:FindFirstChild("PlayerScripts")
+		local pmScript = ps and ps:FindFirstChild("PlayerModule")
+		if pmScript then
+			local pm = require(pmScript)
+			local cams = pm and pm.GetCameras and pm:GetCameras()
+			if cams and cams.activeCameraController then
+				local ctrl = cams.activeCameraController
+				if ctrl.Enable then
+					ctrl:Enable(false)
+					task.wait()
+					ctrl:Enable(true)
+				end
+			end
+			-- Thử reset trực tiếp CameraInput nếu có
+			local camMod = pmScript:FindFirstChild("CameraModule")
+			local camInputScript = camMod and camMod:FindFirstChild("CameraInput")
+			if camInputScript then
+				local camInput = require(camInputScript)
+				if camInput then
+					if camInput.setInputEnabled then
+						camInput.setInputEnabled(false)
+						task.wait()
+						camInput.setInputEnabled(true)
+					end
+					if camInput.resetInputForFrameEnd then
+						camInput.resetInputForFrameEnd()
+					end
+				end
+			end
+		end
+	end)
+
+	-- 4) Đảo nhanh CameraType & CameraSubject để ép engine hủy mọi gesture đang kẹt
+	local _, hum = F.getCharacterParts()
+	local savedCF = camera.CFrame
+	camera.CameraType = Enum.CameraType.Scriptable
+	task.wait()
+	if hum then
+		camera.CameraSubject = hum
+	end
+	camera.CameraType = Enum.CameraType.Custom
+	camera.CFrame = savedCF
+	task.wait()
+
+	-- Đồng bộ lại trạng thái Camera & Zoom theo cấu hình hiện tại
+	F.syncCameraControl()
+	F.applyZoomDistance(S.currentZoom)
+	if S.fovEnabled then
+		camera.FieldOfView = S.customFOV
+	end
+
+	UI.fixTouchBtn.Text = "Đã Fix!"
+	UI.fixTouchBtn.BackgroundColor3 = Color3.fromRGB(20, 150, 110)
+	UI.fixTouchBtn.TextColor3 = Color3.new(1, 1, 1)
+
+	task.delay(0.8, function()
+		UI.fixTouchBtn.Text = "Fix Cảm"
+		UI.fixTouchBtn.BackgroundColor3 = Color3.fromRGB(225, 235, 252)
+		UI.fixTouchBtn.TextColor3 = Color3.fromRGB(25, 65, 150)
+		S.isFixingTouch = false
+	end)
 end
 
 -- =========================================================================
@@ -880,17 +974,22 @@ UserInputService.InputChanged:Connect(function(input)
 end)
 
 UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+		or input.UserInputState == Enum.UserInputState.Cancel then
 		if S.isDraggingEspSlider then
 			S.isDraggingEspSlider = false
 			UI.pageChung.ScrollingEnabled = true
 		end
+		if input == S.dragInput or input.UserInputState == Enum.UserInputState.Cancel then
+			S.dragInput = nil
+			S.dragStart = nil
+		end
 	end
-	if input == S.dragInput then S.dragInput = nil S.dragStart = nil end
 end)
 
 UserInputService.TouchPinch:Connect(function(_, scale, _, state)
-	if not S.isLocked then return end
+	if not S.isLocked or S.isFixingTouch then return end
 	if state == Enum.UserInputState.Begin then
 		S.pinchStartZoom = S.currentZoom
 	elseif state == Enum.UserInputState.Change and scale > 0.05 then
@@ -1510,7 +1609,7 @@ RunService:BindToRenderStep("TightLockOnStep", Enum.RenderPriority.Last.Value, f
 	if not S.lockedTarget then return end
 	local targetRoot = F.getModelRootPart(S.lockedTarget)
 	if not targetRoot then return end
-	if S.camAssist and (S.strictDirection or not UserInputService:GetFocusedTextBox()) then
+	if S.camAssist and not S.isFixingTouch and (S.strictDirection or not UserInputService:GetFocusedTextBox()) then
 		camera.CFrame = F.computeLockCameraCFrame(myChar, myRoot, targetRoot)
 	end
 end)
@@ -1538,6 +1637,7 @@ end
 UI.takiTopBtn.MouseButton1Click:Connect(function() F.setTakiState(not S.takiEnabled) end)
 UI.takiPanelToggleBtn.MouseButton1Click:Connect(function() F.setTakiState(not S.takiEnabled) end)
 UI.lockBtn.MouseButton1Click:Connect(function() F.setLockState(not S.isLocked, false) end)
+UI.fixTouchBtn.MouseButton1Click:Connect(function() task.spawn(F.fixTouchAndCamera) end)
 
 UI.autoLockBtn.MouseButton1Click:Connect(function()
 	S.autoLockEnabled = not S.autoLockEnabled
