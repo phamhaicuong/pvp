@@ -43,25 +43,27 @@ local S = {
 		{ label = "Xa (0.20)",  val = 0.20 },
 	},
 
-	-- TAKI (Chỉ tập trung Hãm quăng E + Ngắt lướt gần)
+	-- TAKI (Làm mới hoàn toàn: Chỉ hãm nhẹ lực vứt chiêu E cho Mobile)
 	takiEnabled = false,
-	eThrowMaxDist = 12.0,       -- Cự ly quăng tối đa (stud)
-	eThrowDampen = 0.85,        -- Độ gắt lực hãm (0.10 -> 0.98)
-	eThrowBrakeDuration = 0.65, -- Thời gian duy trì hãm sau khi quăng (s)
-	eHoldMaxWait = 1.80,        -- Thời gian chờ pha giữ trước khi quăng (s)
+	takiBrakePercent = 38,     -- % lực vứt bị hãm nhẹ (10 -> 80)
+	takiBrakeDuration = 0.42,  -- Thời gian hãm mượt sau khi mục tiêu rời tay (s)
+	takiArmWindow = 2.40,      -- Thời gian chờ từ lúc bấm E tới lúc vứt (s)
+	takiReleaseOnR = true,     -- Tự nhả hãm ngay lập tức khi bấm R
+	takiPresetIndex = 2,
+	TAKI_PRESETS = {
+		{ label = "Nhẹ (25%)", pct = 25, dur = 0.35 },
+		{ label = "Vừa (38%)", pct = 38, dur = 0.42 },
+		{ label = "Gắt (55%)", pct = 55, dur = 0.52 },
+	},
 
-	eArmedUntil = 0,
-	isEControlActive = false,
-	eControlStartTime = 0,
-	eThrowDetected = false,
-	eThrowStartTime = 0,
-	eTargetModel = nil,
-	targetWatchConns = {},
-	takiSkillGraceUntil = 0,    -- Miễn trừ ngắt lướt 0.5s khi tung E/R
-	eDampenOnlyUntil = 0,       -- Chỉ hãm địch (không kéo ngược mình) khi vừa bấm R
-
-	antiDashCloseEnabled = false,
-	antiDashCloseRange = 10,
+	takiState = "IDLE",        -- "IDLE" | "ARMED" | "BRAKING"
+	takiArmUntil = 0,
+	takiBrakeStart = 0,
+	takiTarget = nil,
+	takiPrevDist = nil,
+	takiPrevOutSpeed = 0,
+	takiInitialCutDone = false,
+	takiDampenedMovers = {},
 
 	hookedButtons = {},
 
@@ -326,28 +328,29 @@ local function makeSmallBtn(parent, xPos, yPos, width, text, color)
 	return btn
 end
 
--- TAB 1: TAKI (HÃM E)
-makeLabel(UI.pageTaki, 8, "Chế độ Hãm E:")
-UI.takiPanelToggleBtn = makeSmallBtn(UI.pageTaki, 144, 8, 212, "TẮT (Bật sẽ tự tắt Hướng)", Color3.fromRGB(130, 145, 175))
+-- =========================================================================
+-- TAB 1: TAKI (HÃM NHẸ LỰC VỨT E CHO MOBILE)
+-- =========================================================================
+makeLabel(UI.pageTaki, 8, "Hãm lực vứt E:")
+UI.takiPanelToggleBtn = makeSmallBtn(UI.pageTaki, 144, 8, 212, "TẮT", Color3.fromRGB(130, 145, 175))
 
-makeLabel(UI.pageTaki, 42, "Ngắn E (stud):")
-UI.eThrowMaxDistBox = makeInputBox(UI.pageTaki, 144, 42, 102, tostring(S.eThrowMaxDist))
-UI.testECatchBtn    = makeSmallBtn(UI.pageTaki, 254, 42, 102, "Test Hãm E", Color3.fromRGB(210, 75, 55))
+makeLabel(UI.pageTaki, 42, "Mức hãm nhanh:")
+UI.takiPresetBtn = makeSmallBtn(UI.pageTaki, 144, 42, 102, S.TAKI_PRESETS[S.takiPresetIndex].label, Color3.fromRGB(30, 110, 230))
+UI.testECatchBtn = makeSmallBtn(UI.pageTaki, 254, 42, 102, "Test Hãm E", Color3.fromRGB(210, 75, 55))
 
-makeLabel(UI.pageTaki, 76, "Lực hãm / Giây:")
-UI.eDampenBox   = makeInputBox(UI.pageTaki, 144, 76, 102, tostring(S.eThrowDampen))
-UI.eBrakeDurBox = makeInputBox(UI.pageTaki, 254, 76, 102, tostring(S.eThrowBrakeDuration))
+makeLabel(UI.pageTaki, 76, "Độ hãm (%) / Giây:")
+UI.takiBrakePctBox = makeInputBox(UI.pageTaki, 144, 76, 102, tostring(S.takiBrakePercent))
+UI.takiBrakeDurBox = makeInputBox(UI.pageTaki, 254, 76, 102, tostring(S.takiBrakeDuration))
 
-makeLabel(UI.pageTaki, 110, "Ngắt lướt gần:")
-UI.antiDashRangeBox  = makeInputBox(UI.pageTaki, 144, 110, 102, tostring(S.antiDashCloseRange))
-UI.antiDashToggleBtn = makeSmallBtn(UI.pageTaki, 254, 110, 102, "TẮT", Color3.fromRGB(130, 145, 175))
+makeLabel(UI.pageTaki, 110, "Nhả khi bấm R:")
+UI.takiReleaseRBtn = makeSmallBtn(UI.pageTaki, 144, 110, 212, "BẬT (Không cản chiêu R)", Color3.fromRGB(20, 150, 110))
 
 do
 	local note = Instance.new("TextLabel")
-	note.Size = UDim2.new(1, -20, 0, 66)
+	note.Size = UDim2.new(1, -20, 0, 68)
 	note.Position = UDim2.new(0, 10, 0, 146)
 	note.BackgroundColor3 = Color3.fromRGB(235, 241, 252)
-	note.Text = "Ngắn E: Cự ly quăng tối đa (6-12 là quăng rất ngắn).\nLực hãm (0.1-0.98) & Giây (0.2-2.0): Độ gắt và thời gian giữ hãm sau khi quăng.\nNgắt lướt gần: Kìm lướt trong tầm để đánh thường (miễn trừ 0.5s khi tung E/R)."
+	note.Text = "Chỉ giảm nhẹ lực văng khi chiêu E vứt địch để bấm R kịp tầm như PC FPS cao.\n• Độ hãm (%): 25-40 là hãm êm tự nhiên (không giật vị trí).\n• Nhả khi bấm R: Tự tắt hãm ngay khi tung R để combo mượt."
 	note.TextColor3 = Color3.fromRGB(45, 65, 110)
 	note.Font = Enum.Font.Gotham
 	note.TextSize = 11
@@ -356,7 +359,9 @@ do
 	Instance.new("UICorner", note).CornerRadius = UDim.new(0, 6)
 end
 
+-- =========================================================================
 -- TAB 2: CHUNG
+-- =========================================================================
 makeLabel(UI.pageChung, 8, "Đón đầu Hướng:")
 UI.aimLeadBox   = makeInputBox(UI.pageChung, 144, 8, 96, tostring(S.aimLeadBase))
 UI.aimPresetBtn = makeSmallBtn(UI.pageChung, 246, 8, 110, S.AIM_PRESETS[S.aimPresetIndex].label, Color3.fromRGB(30, 110, 230))
@@ -517,22 +522,18 @@ function F.fixTouchAndCamera()
 	UI.fixTouchBtn.BackgroundColor3 = Color3.fromRGB(235, 130, 20)
 	UI.fixTouchBtn.TextColor3 = Color3.new(1, 1, 1)
 
-	-- 1) Xả toàn bộ trạng thái kéo thả / slider trong script
 	S.dragInput = nil
 	S.dragStart = nil
 	S.isDraggingEspSlider = false
 	UI.pageChung.ScrollingEnabled = true
 	UI.pageTaki.ScrollingEnabled = true
 
-	-- Bỏ focus TextBox nếu đang kẹt bàn phím/ô nhập
 	local focused = UserInputService:GetFocusedTextBox()
 	if focused then pcall(function() focused:ReleaseFocus() end) end
 
-	-- 2) Reset quyền điều khiển cảm ứng & chuột hệ thống
 	pcall(function() UserInputService.ModalEnabled = false end)
 	pcall(function() GuiService.TouchControlsEnabled = true end)
 
-	-- 3) Xóa bảng điểm chạm ảo bị kẹt trong PlayerModule.CameraModule của Roblox
 	pcall(function()
 		local ps = player:FindFirstChild("PlayerScripts")
 		local pmScript = ps and ps:FindFirstChild("PlayerModule")
@@ -547,7 +548,6 @@ function F.fixTouchAndCamera()
 					ctrl:Enable(true)
 				end
 			end
-			-- Thử reset trực tiếp CameraInput nếu có
 			local camMod = pmScript:FindFirstChild("CameraModule")
 			local camInputScript = camMod and camMod:FindFirstChild("CameraInput")
 			if camInputScript then
@@ -566,7 +566,6 @@ function F.fixTouchAndCamera()
 		end
 	end)
 
-	-- 4) Đảo nhanh CameraType & CameraSubject để ép engine hủy mọi gesture đang kẹt
 	local _, hum = F.getCharacterParts()
 	local savedCF = camera.CFrame
 	camera.CameraType = Enum.CameraType.Scriptable
@@ -578,7 +577,6 @@ function F.fixTouchAndCamera()
 	camera.CFrame = savedCF
 	task.wait()
 
-	-- Đồng bộ lại trạng thái Camera & Zoom theo cấu hình hiện tại
 	F.syncCameraControl()
 	F.applyZoomDistance(S.currentZoom)
 	if S.fovEnabled then
@@ -999,135 +997,159 @@ UserInputService.TouchPinch:Connect(function(_, scale, _, state)
 end)
 
 -- =========================================================================
--- CƠ CHẾ TAKI: CHỈ TẬP TRUNG HÃM QUĂNG E + NGẮT LƯỚT GẦN
+-- TAKI MỚI: HÃM NHẸ LỰC VỨT CHIÊU E (FPS-INDEPENDENT CHO MOBILE)
 -- =========================================================================
 function F.updateTakiVisual()
-	if S.isEControlActive then
-		UI.takiTopBtn.Text = S.eThrowDetected and "HÃM QUĂNG!" or "CHỜ QUĂNG"
-		UI.takiTopBtn.BackgroundColor3 = Color3.fromRGB(235, 130, 20)
-	else
-		UI.takiTopBtn.Text = S.takiEnabled and "TAKI: ON" or "TAKI: OFF"
-		UI.takiTopBtn.BackgroundColor3 = S.takiEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
+	if not S.takiEnabled then
+		UI.takiTopBtn.Text = "TAKI: OFF"
+		UI.takiTopBtn.BackgroundColor3 = Color3.fromRGB(130, 145, 175)
+		UI.takiPanelToggleBtn.Text = "TẮT"
+		UI.takiPanelToggleBtn.BackgroundColor3 = Color3.fromRGB(130, 145, 175)
+		return
 	end
-	UI.takiPanelToggleBtn.Text = S.takiEnabled and "ĐANG BẬT (Hãm quăng E)" or "TẮT (Bật sẽ tự tắt Hướng)"
-	UI.takiPanelToggleBtn.BackgroundColor3 = S.takiEnabled and Color3.fromRGB(210, 75, 55) or Color3.fromRGB(130, 145, 175)
+
+	if S.takiState == "BRAKING" then
+		UI.takiTopBtn.Text = "HÃM E!"
+		UI.takiTopBtn.BackgroundColor3 = Color3.fromRGB(235, 130, 20)
+	elseif S.takiState == "ARMED" then
+		UI.takiTopBtn.Text = "CANH E..."
+		UI.takiTopBtn.BackgroundColor3 = Color3.fromRGB(230, 155, 30)
+	else
+		UI.takiTopBtn.Text = "TAKI: ON"
+		UI.takiTopBtn.BackgroundColor3 = Color3.fromRGB(210, 75, 55)
+	end
+
+	UI.takiPanelToggleBtn.Text = string.format("ĐANG BẬT (Hãm %d%%)", S.takiBrakePercent)
+	UI.takiPanelToggleBtn.BackgroundColor3 = Color3.fromRGB(210, 75, 55)
 end
 
-function F.resetEControl()
-	S.isEControlActive = false
-	S.eThrowDetected = false
-	S.eThrowStartTime = 0
-	S.eTargetModel = nil
+function F.resetTakiState()
+	S.takiState = "IDLE"
+	S.takiArmUntil = 0
+	S.takiBrakeStart = 0
+	S.takiTarget = nil
+	S.takiPrevDist = nil
+	S.takiPrevOutSpeed = 0
+	S.takiInitialCutDone = false
+	table.clear(S.takiDampenedMovers)
 	F.updateTakiVisual()
 end
 
--- Ngắt lướt tự động khi đứng gần mục tiêu (có miễn trừ 0.5s sau khi bấm E/R)
-function F.applyCloseRangeAntiDash(myChar, hum, myRoot)
-	if not S.antiDashCloseEnabled or not S.isLocked or not S.lockedTarget then return false end
-	if S.isEControlActive or os.clock() < S.takiSkillGraceUntil then return false end
-	if not F.isTargetAlive(S.lockedTarget, myChar) then return false end
-
-	local targetRoot = F.getModelRootPart(S.lockedTarget)
-	if not targetRoot then return false end
-
-	local flatDist = Vector3.new(targetRoot.Position.X - myRoot.Position.X, 0, targetRoot.Position.Z - myRoot.Position.Z).Magnitude
-	if flatDist > S.antiDashCloseRange then
-		return false
-	end
-
-	for _, mover in ipairs(myRoot:GetChildren()) do
-		if mover:IsA("BodyVelocity") or mover:IsA("LinearVelocity") or mover:IsA("BodyForce") or mover:IsA("VectorForce") then
-			mover:Destroy()
-		end
-	end
-
-	local maxWalk = math.max(hum.WalkSpeed, S.speedEnabled and S.customWalkSpeed or S.defaultWalkSpeed) + 3
-	local vel = myRoot.AssemblyLinearVelocity
-	local flatVel = Vector3.new(vel.X, 0, vel.Z)
-	if flatVel.Magnitude > maxWalk then
-		local moveDir = hum.MoveDirection
-		local flatMove = Vector3.new(moveDir.X, 0, moveDir.Z)
-		if flatMove.Magnitude > 0.1 then
-			local clamped = flatMove.Unit * hum.WalkSpeed
-			myRoot.AssemblyLinearVelocity = Vector3.new(clamped.X, vel.Y, clamped.Z)
-		else
-			myRoot.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
-		end
-	end
-
-	return true
-end
-
-function F.startEThrowControl(targetModel, forceThrowPhase)
-	if not S.takiEnabled then return end
-	local myChar, _, myRoot = F.getCharacterParts()
-	if not myChar or not myRoot or not F.isTargetAlive(targetModel, myChar) then return end
-
-	local now = os.clock()
-	S.eArmedUntil = 0
-	S.isEControlActive = true
-	S.eControlStartTime = now
-	S.eTargetModel = targetModel
-	S.eThrowDetected = forceThrowPhase == true
-	S.eThrowStartTime = forceThrowPhase and now or 0
+function F.beginTakiBrake(targetModel)
+	if not S.takiEnabled or not targetModel then return end
+	S.takiState = "BRAKING"
+	S.takiBrakeStart = os.clock()
+	S.takiTarget = targetModel
+	S.takiInitialCutDone = false
+	table.clear(S.takiDampenedMovers)
 	F.updateTakiVisual()
 end
 
 function F.onTakiETriggered()
 	if not S.takiEnabled then return end
-	local now = os.clock()
-	S.eArmedUntil = now + 2.8
-	S.takiSkillGraceUntil = now + 0.5
+	local myChar = player.Character
+	local candidate = (S.lockedTarget and F.isTargetAlive(S.lockedTarget, myChar)) and S.lockedTarget
+		or F.findNearestAliveTarget(24)
 
-	-- Nếu chưa Lock, tự tìm mục tiêu gần nhất trong 18 stud để theo dõi pha quăng
-	if not S.lockedTarget then
-		local nearest = F.findNearestAliveTarget(18)
-		if nearest then
-			F.watchTargetForEGrab(nearest)
-		end
-	end
+	S.takiState = "ARMED"
+	S.takiArmUntil = os.clock() + S.takiArmWindow
+	S.takiTarget = candidate
+	S.takiPrevDist = nil
+	S.takiPrevOutSpeed = 0
+	S.takiInitialCutDone = false
+	table.clear(S.takiDampenedMovers)
+	F.updateTakiVisual()
 end
 
 function F.onTakiRTriggered()
 	if not S.takiEnabled then return end
-	local now = os.clock()
-	S.takiSkillGraceUntil = now + 0.5
-	if S.isEControlActive then
-		S.eDampenOnlyUntil = now + 0.25
+	if S.takiReleaseOnR and S.takiState ~= "IDLE" then
+		F.resetTakiState()
 	end
 end
 
-function F.stepEThrowControl(dt)
-	if not S.isEControlActive then return end
-	local now = os.clock()
+local function hasOutwardMoverOnRoot(targetRoot, flatDir)
+	for _, child in ipairs(targetRoot:GetChildren()) do
+		if child:IsA("BodyVelocity") then
+			local v = child.Velocity
+			if Vector3.new(v.X, 0, v.Z):Dot(flatDir) > 10 then
+				return true
+			end
+		elseif child:IsA("LinearVelocity") then
+			local v = child.VectorVelocity
+			if Vector3.new(v.X, 0, v.Z):Dot(flatDir) > 10 then
+				return true
+			end
+		end
+	end
+	return false
+end
 
+local function dampenOutwardMoversOnce(targetRoot, flatDir, keepRatio)
+	local scaledAny = false
+	for _, child in ipairs(targetRoot:GetChildren()) do
+		if not S.takiDampenedMovers[child] then
+			if child:IsA("BodyVelocity") then
+				local v = child.Velocity
+				local bvFlat = Vector3.new(v.X, 0, v.Z)
+				local outComp = bvFlat:Dot(flatDir)
+				if outComp > 8 then
+					local side = bvFlat - (flatDir * outComp)
+					local newFlat = side + (flatDir * (outComp * keepRatio))
+					child.Velocity = Vector3.new(newFlat.X, v.Y, newFlat.Z)
+					S.takiDampenedMovers[child] = true
+					scaledAny = true
+				end
+			elseif child:IsA("LinearVelocity") then
+				local v = child.VectorVelocity
+				local lvFlat = Vector3.new(v.X, 0, v.Z)
+				local outComp = lvFlat:Dot(flatDir)
+				if outComp > 8 then
+					local side = lvFlat - (flatDir * outComp)
+					local newFlat = side + (flatDir * (outComp * keepRatio))
+					child.VectorVelocity = Vector3.new(newFlat.X, v.Y, newFlat.Z)
+					S.takiDampenedMovers[child] = true
+					scaledAny = true
+				end
+			elseif child:IsA("BodyForce") or child:IsA("VectorForce") then
+				local f = child.Force
+				local fFlat = Vector3.new(f.X, 0, f.Z)
+				local outComp = fFlat:Dot(flatDir)
+				if outComp > 50 then
+					local side = fFlat - (flatDir * outComp)
+					local newFlat = side + (flatDir * (outComp * keepRatio))
+					child.Force = Vector3.new(newFlat.X, f.Y, newFlat.Z)
+					S.takiDampenedMovers[child] = true
+					scaledAny = true
+				end
+			end
+		end
+	end
+	return scaledAny
+end
+
+function F.stepTakiThrowBrake(dt)
+	if S.takiState == "IDLE" then return end
 	if not S.takiEnabled then
-		F.resetEControl()
+		F.resetTakiState()
 		return
 	end
 
-	-- Pha 1: chờ mục tiêu bị quăng ra khỏi tay
-	if not S.eThrowDetected and (now - S.eControlStartTime) >= S.eHoldMaxWait then
-		F.resetEControl()
-		return
-	end
-
-	-- Pha 2: đã quăng -> duy trì hãm theo eThrowBrakeDuration rồi kết thúc
-	if S.eThrowDetected and (now - S.eThrowStartTime) >= S.eThrowBrakeDuration then
-		F.resetEControl()
-		return
-	end
-
+	local now = os.clock()
 	local myChar, hum, myRoot = F.getCharacterParts()
 	if not myChar or not hum or not myRoot or hum.Health <= 0 then
-		F.resetEControl()
+		F.resetTakiState()
 		return
 	end
 
-	local target = F.isTargetAlive(S.eTargetModel, myChar) and S.eTargetModel
-		or (F.isTargetAlive(S.lockedTarget, myChar) and S.lockedTarget or nil)
+	local target = (S.takiTarget and F.isTargetAlive(S.takiTarget, myChar)) and S.takiTarget
+		or ((S.lockedTarget and F.isTargetAlive(S.lockedTarget, myChar)) and S.lockedTarget)
+		or (S.takiState == "ARMED" and F.findNearestAliveTarget(24) or nil)
+
 	if not target then
-		F.resetEControl()
+		if S.takiState == "BRAKING" or now > S.takiArmUntil then
+			F.resetTakiState()
+		end
 		return
 	end
 
@@ -1143,101 +1165,62 @@ function F.stepEThrowControl(dt)
 
 	local tVel = targetRoot.AssemblyLinearVelocity
 	local flatVel = Vector3.new(tVel.X, 0, tVel.Z)
-	local outwardSpeed = flatVel:Dot(flatDir)
+	local outSpeed = flatVel:Dot(flatDir)
 
-	-- Phát hiện đúng thời điểm mục tiêu bắt đầu bị quăng ra
-	if not S.eThrowDetected then
-		if outwardSpeed > 8 or (dist > 6.0 and outwardSpeed > 3.5) then
-			S.eThrowDetected = true
-			S.eThrowStartTime = now
-			F.updateTakiVisual()
+	-- Pha 1: Canh đúng khoảnh khắc mục tiêu bắt đầu bị vứt ra khỏi tay
+	if S.takiState == "ARMED" then
+		if now > S.takiArmUntil then
+			F.resetTakiState()
+			return
+		end
+
+		local movingAway = (S.takiPrevDist == nil) or (dist > S.takiPrevDist + 0.04)
+		local suddenLaunch = (outSpeed - S.takiPrevOutSpeed) > 12 and outSpeed > 10
+		local fastThrow = outSpeed > 15 and movingAway
+		local moverThrow = hasOutwardMoverOnRoot(targetRoot, flatDir)
+
+		S.takiPrevDist = dist
+		S.takiPrevOutSpeed = outSpeed
+
+		if dist <= 35 and (moverThrow or fastThrow or suddenLaunch) then
+			F.beginTakiBrake(target)
 		else
 			return
 		end
 	end
 
-	-- 1) Giảm trực tiếp lực đẩy BodyVelocity / LinearVelocity trên mục tiêu
-	local moverScale = math.clamp(1 - S.eThrowDampen, 0.04, 0.90)
-	for _, child in ipairs(targetRoot:GetChildren()) do
-		if child:IsA("BodyVelocity") then
-			local bvFlat = Vector3.new(child.Velocity.X, 0, child.Velocity.Z)
-			if bvFlat:Dot(flatDir) > 4 then
-				child.Velocity = Vector3.new(child.Velocity.X * moverScale, child.Velocity.Y, child.Velocity.Z * moverScale)
-			end
-		elseif child:IsA("LinearVelocity") then
-			local lvFlat = Vector3.new(child.VectorVelocity.X, 0, child.VectorVelocity.Z)
-			if lvFlat:Dot(flatDir) > 4 then
-				child.VectorVelocity = Vector3.new(child.VectorVelocity.X * moverScale, child.VectorVelocity.Y, child.VectorVelocity.Z * moverScale)
-			end
-		end
+	-- Pha 2: Hãm nhẹ lực vứt (êm, không giật CFrame, ổn định ở mọi mức FPS)
+	local elapsed = now - S.takiBrakeStart
+	if elapsed >= S.takiBrakeDuration then
+		F.resetTakiState()
+		return
 	end
 
-	-- 2) Hãm thành phần vận tốc văng ra xa của mục tiêu
-	if outwardSpeed > 1.5 then
-		local sideVel = flatVel - (flatDir * outwardSpeed)
-		local brakeFactor
-		if dist >= S.eThrowMaxDist then
-			brakeFactor = math.clamp((1 - S.eThrowDampen) * 0.2, 0.02, 0.25)
+	local brakeRatio = math.clamp(S.takiBrakePercent / 100, 0.05, 0.85)
+	local keepRatio = 1 - brakeRatio
+
+	-- 1) Giảm trực tiếp lực đẩy BodyVelocity / LinearVelocity / VectorForce đúng 1 lần
+	dampenOutwardMoversOnce(targetRoot, flatDir, keepRatio)
+	local hasScaledMover = next(S.takiDampenedMovers) ~= nil
+
+	-- 2) Hãm mượt vận tốc văng ngang (giữ nguyên trục Y và độ lệch ngang tự nhiên)
+	if outSpeed > 5.0 then
+		local sideVel = flatVel - (flatDir * outSpeed)
+		local newOutSpeed = outSpeed
+
+		if not S.takiInitialCutDone and not hasScaledMover then
+			-- Nhịp cắt đầu nhẹ cho chiêu vứt dạng xung lực tức thời (ApplyImpulse / Velocity)
+			newOutSpeed = outSpeed * (1 - brakeRatio * 0.62)
+			S.takiInitialCutDone = true
 		else
-			brakeFactor = math.clamp(1 - (S.eThrowDampen * math.min(dt * 20, 0.92)), 0.06, 0.92)
+			-- Lực cản gió mượt độc lập với FPS
+			local dragRate = hasScaledMover and (brakeRatio * 1.15) or (brakeRatio * 4.2)
+			local decay = math.exp(-dragRate * dt)
+			newOutSpeed = math.max(5.0, outSpeed * decay)
 		end
-		local newFlatVel = sideVel + (flatDir * (outwardSpeed * brakeFactor))
+
+		local newFlatVel = sideVel + (flatDir * newOutSpeed)
 		targetRoot.AssemblyLinearVelocity = Vector3.new(newFlatVel.X, tVel.Y, newFlatVel.Z)
-	end
-
-	-- 3) Nếu mục tiêu văng quá cự ly Ngắn E: ghìm vị trí mục tiêu lại đúng tầm (và bám nhẹ nếu server ghi đè)
-	if dist > S.eThrowMaxDist then
-		local clampedPos = Vector3.new(
-			myPos.X + flatDir.X * S.eThrowMaxDist,
-			targetPos.Y,
-			myPos.Z + flatDir.Z * S.eThrowMaxDist
-		)
-		local targetRot = targetRoot.CFrame - targetRoot.CFrame.Position
-		targetRoot.CFrame = CFrame.new(clampedPos) * targetRot
-
-		if now >= S.eDampenOnlyUntil then
-			local excess = dist - S.eThrowMaxDist
-			if excess > 1.2 then
-				local stepDist = math.min(excess, excess * math.clamp(dt * 12, 0.12, 0.45) + 0.35)
-				local rayParams = RaycastParams.new()
-				rayParams.FilterType = Enum.RaycastFilterType.Exclude
-				rayParams.FilterDescendantsInstances = { myChar, target }
-				local wallHit = workspace:Raycast(myPos, flatDir * (stepDist + 1.6), rayParams)
-				if not wallHit then
-					local nextPos = myPos + flatDir * stepDist
-					myRoot.CFrame = CFrame.lookAt(nextPos, Vector3.new(targetPos.X, nextPos.Y, targetPos.Z))
-				end
-			end
-		end
-	end
-end
-
-function F.watchTargetForEGrab(targetModel)
-	for _, conn in ipairs(S.targetWatchConns) do conn:Disconnect() end
-	S.targetWatchConns = {}
-	if not targetModel then return end
-
-	local targetHum = targetModel:FindFirstChildOfClass("Humanoid")
-	local targetRoot = F.getModelRootPart(targetModel)
-
-	if targetHum then
-		local prevHp = targetHum.Health
-		table.insert(S.targetWatchConns, targetHum.HealthChanged:Connect(function(newHp)
-			if newHp < prevHp and newHp > 0 and os.clock() <= S.eArmedUntil then
-				F.startEThrowControl(targetModel, false)
-			end
-			prevHp = newHp
-		end))
-	end
-
-	if targetRoot then
-		table.insert(S.targetWatchConns, targetRoot.ChildAdded:Connect(function(child)
-			if os.clock() <= S.eArmedUntil then
-				if child:IsA("BodyVelocity") or child:IsA("LinearVelocity") or child:IsA("Weld") or child:IsA("WeldConstraint") then
-					F.startEThrowControl(targetModel, false)
-				end
-			end
-		end))
 	end
 end
 
@@ -1283,8 +1266,9 @@ function F.isButtonMatchingSkillKey(btn, keyLower)
 		local childLbl = btn:FindFirstChildWhichIsA("TextLabel", true)
 		if childLbl then textLower = string.lower(childLbl.Text) end
 	end
+	local textTrim = string.match(textLower, "^%s*(.-)%s*$") or ""
 	return (nameLower == keyLower)
-		or (textLower == keyLower)
+		or (textTrim == keyLower)
 		or (string.find(nameLower, "skill" .. keyLower, 1, true) ~= nil)
 		or (string.find(nameLower, "_" .. keyLower, 1, true) ~= nil)
 		or (string.find(nameLower, "key" .. keyLower, 1, true) ~= nil)
@@ -1427,7 +1411,6 @@ function F.setLockState(state, isFromAuto)
 
 	lockedTargetRef.Value = S.lockedTarget
 	player:SetAttribute("IsTargetLocked", S.isLocked)
-	F.watchTargetForEGrab(S.lockedTarget)
 
 	if hum then
 		hum.AutoRotate = not S.isLocked
@@ -1472,7 +1455,6 @@ function F.enforceCharacterFacing()
 		if S.autoLockEnabled then
 			S.lockedTarget = F.findBestTarget(S.autoLockRange, true)
 			lockedTargetRef.Value = S.lockedTarget
-			F.watchTargetForEGrab(S.lockedTarget)
 			if S.lockedTarget then
 				F.applyHighlight(S.lockedTarget)
 			else
@@ -1533,30 +1515,11 @@ RunService.Heartbeat:Connect(function(dt)
 		F.updateESP()
 	end
 
-	-- Dự phòng: phát hiện mục tiêu đang văng nhanh khi vừa bấm E
-	if S.takiEnabled and not S.isEControlActive and now <= S.eArmedUntil then
-		local myChar, _, myRoot = F.getCharacterParts()
-		local cand = (S.lockedTarget and F.isTargetAlive(S.lockedTarget, myChar)) and S.lockedTarget or F.findNearestAliveTarget(30)
-		if myChar and myRoot and cand then
-			local targetRoot = F.getModelRootPart(cand)
-			if targetRoot and (targetRoot.Position - myRoot.Position).Magnitude <= 35 then
-				local flatVec = Vector3.new(targetRoot.Position.X - myRoot.Position.X, 0, targetRoot.Position.Z - myRoot.Position.Z)
-				local flatDir = (flatVec.Magnitude > 0.05) and flatVec.Unit or myRoot.CFrame.LookVector
-				local outSpd = Vector3.new(targetRoot.AssemblyLinearVelocity.X, 0, targetRoot.AssemblyLinearVelocity.Z):Dot(flatDir)
-				if outSpd > 12 then
-					F.startEThrowControl(cand, true)
-				end
-			end
-		end
-	end
-
-	F.stepEThrowControl(dt)
+	F.stepTakiThrowBrake(dt)
 	F.enforceCharacterFacing()
 
 	local myChar, hum, myRoot = F.getCharacterParts()
 	if not myRoot or not hum or hum.Health <= 0 then return end
-
-	local isDashSuppressed = F.applyCloseRangeAntiDash(myChar, hum, myRoot)
 
 	if S.speedEnabled then
 		if math.abs(hum.WalkSpeed - S.customWalkSpeed) > 0.05 then hum.WalkSpeed = S.customWalkSpeed end
@@ -1571,7 +1534,7 @@ RunService.Heartbeat:Connect(function(dt)
 		end
 	end
 
-	if not isDashSuppressed and S.dashBuffEnabled and S.dashMultiplier > 1.01 then
+	if S.dashBuffEnabled and S.dashMultiplier > 1.01 then
 		local vel = myRoot.AssemblyLinearVelocity
 		local flatVel = Vector3.new(vel.X, 0, vel.Z)
 		local speed = flatVel.Magnitude
@@ -1627,9 +1590,8 @@ end
 function F.setTakiState(state)
 	S.takiEnabled = state
 	if not S.takiEnabled then
-		F.resetEControl()
+		F.resetTakiState()
 	else
-		if S.strictDirection then F.setStrictDirection(false) end
 		F.updateTakiVisual()
 	end
 end
@@ -1659,32 +1621,38 @@ UI.drawerBtn.MouseButton1Click:Connect(function()
 end)
 
 -- Tab TAKI
-UI.eThrowMaxDistBox.FocusLost:Connect(function()
-	S.eThrowMaxDist = math.clamp(tonumber(UI.eThrowMaxDistBox.Text) or 12.0, 3.0, 35.0)
-	UI.eThrowMaxDistBox.Text = tostring(S.eThrowMaxDist)
+UI.takiPresetBtn.MouseButton1Click:Connect(function()
+	S.takiPresetIndex = (S.takiPresetIndex % #S.TAKI_PRESETS) + 1
+	local p = S.TAKI_PRESETS[S.takiPresetIndex]
+	S.takiBrakePercent = p.pct
+	S.takiBrakeDuration = p.dur
+	UI.takiPresetBtn.Text = p.label
+	UI.takiBrakePctBox.Text = tostring(S.takiBrakePercent)
+	UI.takiBrakeDurBox.Text = tostring(S.takiBrakeDuration)
+	F.updateTakiVisual()
 end)
-UI.eDampenBox.FocusLost:Connect(function()
-	S.eThrowDampen = math.clamp(tonumber(UI.eDampenBox.Text) or 0.85, 0.10, 0.98)
-	UI.eDampenBox.Text = tostring(S.eThrowDampen)
+
+UI.takiBrakePctBox.FocusLost:Connect(function()
+	S.takiBrakePercent = math.clamp(math.floor((tonumber(UI.takiBrakePctBox.Text) or 38) + 0.5), 10, 80)
+	UI.takiBrakePctBox.Text = tostring(S.takiBrakePercent)
+	F.updateTakiVisual()
 end)
-UI.eBrakeDurBox.FocusLost:Connect(function()
-	S.eThrowBrakeDuration = math.clamp(tonumber(UI.eBrakeDurBox.Text) or 0.65, 0.20, 2.00)
-	UI.eBrakeDurBox.Text = tostring(S.eThrowBrakeDuration)
+
+UI.takiBrakeDurBox.FocusLost:Connect(function()
+	S.takiBrakeDuration = math.clamp(tonumber(UI.takiBrakeDurBox.Text) or 0.42, 0.15, 1.20)
+	UI.takiBrakeDurBox.Text = tostring(S.takiBrakeDuration)
 end)
+
+UI.takiReleaseRBtn.MouseButton1Click:Connect(function()
+	S.takiReleaseOnR = not S.takiReleaseOnR
+	UI.takiReleaseRBtn.Text = S.takiReleaseOnR and "BẬT (Không cản chiêu R)" or "TẮT (Giữ hết giây hãm)"
+	UI.takiReleaseRBtn.BackgroundColor3 = S.takiReleaseOnR and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+end)
+
 UI.testECatchBtn.MouseButton1Click:Connect(function()
 	if not S.takiEnabled then F.setTakiState(true) end
-	if not S.isLocked then F.setLockState(true, true) end
 	local t = S.lockedTarget or F.findNearestAliveTarget(30)
-	if t then F.startEThrowControl(t, true) end
-end)
-UI.antiDashRangeBox.FocusLost:Connect(function()
-	S.antiDashCloseRange = math.clamp(tonumber(UI.antiDashRangeBox.Text) or 10, 4, 30)
-	UI.antiDashRangeBox.Text = tostring(S.antiDashCloseRange)
-end)
-UI.antiDashToggleBtn.MouseButton1Click:Connect(function()
-	S.antiDashCloseEnabled = not S.antiDashCloseEnabled
-	UI.antiDashToggleBtn.Text = S.antiDashCloseEnabled and "BẬT" or "TẮT"
-	UI.antiDashToggleBtn.BackgroundColor3 = S.antiDashCloseEnabled and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	if t then F.beginTakiBrake(t) end
 end)
 
 -- Tab CHUNG
@@ -1770,12 +1738,10 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 end)
 
 function F.onCharacterReady(char)
-	S.takiSkillGraceUntil = 0
-	S.eDampenOnlyUntil = 0
 	S.smoothedTargetVel = Vector3.zero
 	S.rawTargetFlatVel = Vector3.zero
 	S.lastTrackedTarget = nil
-	F.resetEControl()
+	F.resetTakiState()
 	F.setLockState(false, true)
 	local hum = char:WaitForChild("Humanoid", 5)
 	if hum then
