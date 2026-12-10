@@ -14,6 +14,10 @@ local lockedTargetRef = player:FindFirstChild("LockedTargetRef") or Instance.new
 lockedTargetRef.Name = "LockedTargetRef"
 lockedTargetRef.Parent = player
 
+local function newWeakKeyTable()
+	return setmetatable({}, { __mode = "k" })
+end
+
 local S = {
 	LOCK_KEY = Enum.KeyCode.Q,
 	lockedTarget = nil,
@@ -43,12 +47,12 @@ local S = {
 		{ label = "Xa (0.20)",  val = 0.20 },
 	},
 
-	-- TAKI (Làm mới hoàn toàn: Chỉ hãm nhẹ lực vứt chiêu E cho Mobile)
+	-- TAKI (Hãm nhẹ lực vứt chiêu E cho Mobile)
 	takiEnabled = false,
 	takiBrakePercent = 38,     -- % lực vứt bị hãm nhẹ (10 -> 80)
 	takiBrakeDuration = 0.42,  -- Thời gian hãm mượt sau khi mục tiêu rời tay (s)
 	takiArmWindow = 2.40,      -- Thời gian chờ từ lúc bấm E tới lúc vứt (s)
-	takiReleaseOnR = true,     -- Tự nhả hãm ngay lập tức khi bấm R
+	takiReleaseOnR = true,     -- Tự nhả hãm ngay lập tức khi bấm R (khi đang BRAKING)
 	takiPresetIndex = 2,
 	TAKI_PRESETS = {
 		{ label = "Nhẹ (25%)", pct = 25, dur = 0.35 },
@@ -57,15 +61,19 @@ local S = {
 	},
 
 	takiState = "IDLE",        -- "IDLE" | "ARMED" | "BRAKING"
+	takiArmStart = 0,
 	takiArmUntil = 0,
 	takiBrakeStart = 0,
+	takiLastEAt = 0,
+	takiLastRAt = 0,
 	takiTarget = nil,
 	takiPrevDist = nil,
 	takiPrevOutSpeed = 0,
 	takiInitialCutDone = false,
-	takiDampenedMovers = {},
+	takiDampenedMovers = newWeakKeyTable(),
 
-	hookedButtons = {},
+	hookedButtons = newWeakKeyTable(),
+	takiSkillButtonKey = newWeakKeyTable(),
 
 	-- Chung: Buff, ESP, Fix Lag, Giảm nghẽn
 	speedEnabled = false,
@@ -997,7 +1005,7 @@ UserInputService.TouchPinch:Connect(function(_, scale, _, state)
 end)
 
 -- =========================================================================
--- TAKI MỚI: HÃM NHẸ LỰC VỨT CHIÊU E (FPS-INDEPENDENT CHO MOBILE)
+-- TAKI (ĐÃ FIX): HÃM NHẸ LỰC VỨT CHIÊU E ỔN ĐỊNH LÂU DÀI
 -- =========================================================================
 function F.updateTakiVisual()
 	if not S.takiEnabled then
@@ -1025,13 +1033,14 @@ end
 
 function F.resetTakiState()
 	S.takiState = "IDLE"
+	S.takiArmStart = 0
 	S.takiArmUntil = 0
 	S.takiBrakeStart = 0
 	S.takiTarget = nil
 	S.takiPrevDist = nil
 	S.takiPrevOutSpeed = 0
 	S.takiInitialCutDone = false
-	table.clear(S.takiDampenedMovers)
+	S.takiDampenedMovers = newWeakKeyTable()
 	F.updateTakiVisual()
 end
 
@@ -1041,63 +1050,108 @@ function F.beginTakiBrake(targetModel)
 	S.takiBrakeStart = os.clock()
 	S.takiTarget = targetModel
 	S.takiInitialCutDone = false
-	table.clear(S.takiDampenedMovers)
+	S.takiDampenedMovers = newWeakKeyTable()
 	F.updateTakiVisual()
+end
+
+function F.pickTakiCandidate(myChar, myRoot)
+	if S.lockedTarget and F.isTargetAlive(S.lockedTarget, myChar) then
+		local lockedRoot = F.getModelRootPart(S.lockedTarget)
+		if lockedRoot and myRoot and (lockedRoot.Position - myRoot.Position).Magnitude <= 32 then
+			return S.lockedTarget
+		end
+	end
+	return F.findNearestAliveTarget(28)
 end
 
 function F.onTakiETriggered()
 	if not S.takiEnabled then return end
-	local myChar = player.Character
-	local candidate = (S.lockedTarget and F.isTargetAlive(S.lockedTarget, myChar)) and S.lockedTarget
-		or F.findNearestAliveTarget(24)
+	local now = os.clock()
+	if now - S.takiLastEAt < 0.08 then return end
+	S.takiLastEAt = now
+
+	local myChar, _, myRoot = F.getCharacterParts()
+	local candidate = F.pickTakiCandidate(myChar, myRoot)
 
 	S.takiState = "ARMED"
-	S.takiArmUntil = os.clock() + S.takiArmWindow
+	S.takiArmStart = now
+	S.takiArmUntil = now + S.takiArmWindow
 	S.takiTarget = candidate
 	S.takiPrevDist = nil
 	S.takiPrevOutSpeed = 0
 	S.takiInitialCutDone = false
-	table.clear(S.takiDampenedMovers)
+	S.takiDampenedMovers = newWeakKeyTable()
 	F.updateTakiVisual()
 end
 
 function F.onTakiRTriggered()
 	if not S.takiEnabled then return end
-	if S.takiReleaseOnR and S.takiState ~= "IDLE" then
+	local now = os.clock()
+	if now - S.takiLastRAt < 0.08 then return end
+	S.takiLastRAt = now
+
+	-- Chỉ nhả hãm khi đã thực sự vào pha BRAKING (tránh spam R sớm làm mất CANH E)
+	if S.takiReleaseOnR and S.takiState == "BRAKING" then
 		F.resetTakiState()
 	end
 end
 
-local function hasOutwardMoverOnRoot(targetRoot, flatDir)
-	for _, child in ipairs(targetRoot:GetChildren()) do
-		if child:IsA("BodyVelocity") then
-			local v = child.Velocity
-			if Vector3.new(v.X, 0, v.Z):Dot(flatDir) > 10 then
-				return true
-			end
-		elseif child:IsA("LinearVelocity") then
-			local v = child.VectorVelocity
-			if Vector3.new(v.X, 0, v.Z):Dot(flatDir) > 10 then
-				return true
+local function getTargetPhysicsParts(target, targetRoot)
+	local parts = { targetRoot }
+	local torso = target:FindFirstChild("Torso")
+	if torso and torso:IsA("BasePart") and torso ~= targetRoot then
+		table.insert(parts, torso)
+	end
+	local upperTorso = target:FindFirstChild("UpperTorso")
+	if upperTorso and upperTorso:IsA("BasePart") and upperTorso ~= targetRoot then
+		table.insert(parts, upperTorso)
+	end
+	return parts
+end
+
+local function hasOutwardMoverOnTarget(target, targetRoot, flatDir)
+	for _, part in ipairs(getTargetPhysicsParts(target, targetRoot)) do
+		for _, child in ipairs(part:GetChildren()) do
+			if child:IsA("BodyVelocity") then
+				local v = child.Velocity
+				if Vector3.new(v.X, 0, v.Z):Dot(flatDir) > 12 then
+					return true
+				end
+			elseif child:IsA("LinearVelocity") then
+				local v = child.VectorVelocity
+				if Vector3.new(v.X, 0, v.Z):Dot(flatDir) > 12 then
+					return true
+				end
+			elseif child:IsA("BodyForce") or child:IsA("VectorForce") then
+				local f = child.Force
+				if Vector3.new(f.X, 0, f.Z):Dot(flatDir) > 80 then
+					return true
+				end
 			end
 		end
 	end
 	return false
 end
 
-local function dampenOutwardMoversOnce(targetRoot, flatDir, keepRatio)
+local function dampenOutwardMovers(target, targetRoot, flatDir, keepRatio)
 	local scaledAny = false
-	for _, child in ipairs(targetRoot:GetChildren()) do
-		if not S.takiDampenedMovers[child] then
+	for _, part in ipairs(getTargetPhysicsParts(target, targetRoot)) do
+		for _, child in ipairs(part:GetChildren()) do
 			if child:IsA("BodyVelocity") then
 				local v = child.Velocity
 				local bvFlat = Vector3.new(v.X, 0, v.Z)
 				local outComp = bvFlat:Dot(flatDir)
 				if outComp > 8 then
-					local side = bvFlat - (flatDir * outComp)
-					local newFlat = side + (flatDir * (outComp * keepRatio))
-					child.Velocity = Vector3.new(newFlat.X, v.Y, newFlat.Z)
-					S.takiDampenedMovers[child] = true
+					local cap = S.takiDampenedMovers[child]
+					if not cap then
+						cap = outComp * keepRatio
+						S.takiDampenedMovers[child] = cap
+					end
+					if outComp > cap + 0.5 then
+						local side = bvFlat - (flatDir * outComp)
+						local newFlat = side + (flatDir * cap)
+						child.Velocity = Vector3.new(newFlat.X, v.Y, newFlat.Z)
+					end
 					scaledAny = true
 				end
 			elseif child:IsA("LinearVelocity") then
@@ -1105,10 +1159,16 @@ local function dampenOutwardMoversOnce(targetRoot, flatDir, keepRatio)
 				local lvFlat = Vector3.new(v.X, 0, v.Z)
 				local outComp = lvFlat:Dot(flatDir)
 				if outComp > 8 then
-					local side = lvFlat - (flatDir * outComp)
-					local newFlat = side + (flatDir * (outComp * keepRatio))
-					child.VectorVelocity = Vector3.new(newFlat.X, v.Y, newFlat.Z)
-					S.takiDampenedMovers[child] = true
+					local cap = S.takiDampenedMovers[child]
+					if not cap then
+						cap = outComp * keepRatio
+						S.takiDampenedMovers[child] = cap
+					end
+					if outComp > cap + 0.5 then
+						local side = lvFlat - (flatDir * outComp)
+						local newFlat = side + (flatDir * cap)
+						child.VectorVelocity = Vector3.new(newFlat.X, v.Y, newFlat.Z)
+					end
 					scaledAny = true
 				end
 			elseif child:IsA("BodyForce") or child:IsA("VectorForce") then
@@ -1116,10 +1176,16 @@ local function dampenOutwardMoversOnce(targetRoot, flatDir, keepRatio)
 				local fFlat = Vector3.new(f.X, 0, f.Z)
 				local outComp = fFlat:Dot(flatDir)
 				if outComp > 50 then
-					local side = fFlat - (flatDir * outComp)
-					local newFlat = side + (flatDir * (outComp * keepRatio))
-					child.Force = Vector3.new(newFlat.X, f.Y, newFlat.Z)
-					S.takiDampenedMovers[child] = true
+					local cap = S.takiDampenedMovers[child]
+					if not cap then
+						cap = outComp * keepRatio
+						S.takiDampenedMovers[child] = cap
+					end
+					if outComp > cap + 5 then
+						local side = fFlat - (flatDir * outComp)
+						local newFlat = side + (flatDir * cap)
+						child.Force = Vector3.new(newFlat.X, f.Y, newFlat.Z)
+					end
 					scaledAny = true
 				end
 			end
@@ -1142,9 +1208,21 @@ function F.stepTakiThrowBrake(dt)
 		return
 	end
 
-	local target = (S.takiTarget and F.isTargetAlive(S.takiTarget, myChar)) and S.takiTarget
-		or ((S.lockedTarget and F.isTargetAlive(S.lockedTarget, myChar)) and S.lockedTarget)
-		or (S.takiState == "ARMED" and F.findNearestAliveTarget(24) or nil)
+	local target = nil
+	if S.takiTarget and F.isTargetAlive(S.takiTarget, myChar) then
+		local tr = F.getModelRootPart(S.takiTarget)
+		if tr and (S.takiState == "BRAKING" or (tr.Position - myRoot.Position).Magnitude <= 35) then
+			target = S.takiTarget
+		end
+	end
+	if not target and S.takiState == "ARMED" then
+		target = F.pickTakiCandidate(myChar, myRoot)
+		if target ~= S.takiTarget then
+			S.takiTarget = target
+			S.takiPrevDist = nil
+			S.takiPrevOutSpeed = 0
+		end
+	end
 
 	if not target then
 		if S.takiState == "BRAKING" or now > S.takiArmUntil then
@@ -1174,22 +1252,33 @@ function F.stepTakiThrowBrake(dt)
 			return
 		end
 
-		local movingAway = (S.takiPrevDist == nil) or (dist > S.takiPrevDist + 0.04)
-		local suddenLaunch = (outSpeed - S.takiPrevOutSpeed) > 12 and outSpeed > 10
-		local fastThrow = outSpeed > 15 and movingAway
-		local moverThrow = hasOutwardMoverOnRoot(targetRoot, flatDir)
+		local moverThrow = (dist <= 35) and hasOutwardMoverOnTarget(target, targetRoot, flatDir)
+
+		-- Frame đầu tiên chỉ lấy mốc khoảng cách & vận tốc (tránh kích hoạt giả khi địch đang đi bộ)
+		if S.takiPrevDist == nil then
+			S.takiPrevDist = dist
+			S.takiPrevOutSpeed = outSpeed
+			if moverThrow then
+				F.beginTakiBrake(target)
+			end
+			return
+		end
+
+		local movingAway = dist > (S.takiPrevDist + 0.06)
+		local suddenLaunch = (outSpeed - S.takiPrevOutSpeed) > 14 and outSpeed > 16
+		local fastThrow = (outSpeed > 22) and movingAway and ((now - S.takiArmStart) >= 0.06)
 
 		S.takiPrevDist = dist
 		S.takiPrevOutSpeed = outSpeed
 
-		if dist <= 35 and (moverThrow or fastThrow or suddenLaunch) then
+		if dist <= 35 and (moverThrow or suddenLaunch or fastThrow) then
 			F.beginTakiBrake(target)
 		else
 			return
 		end
 	end
 
-	-- Pha 2: Hãm nhẹ lực vứt (êm, không giật CFrame, ổn định ở mọi mức FPS)
+	-- Pha 2: Hãm nhẹ lực vứt (êm, ổn định ở mọi mức FPS)
 	local elapsed = now - S.takiBrakeStart
 	if elapsed >= S.takiBrakeDuration then
 		F.resetTakiState()
@@ -1199,22 +1288,18 @@ function F.stepTakiThrowBrake(dt)
 	local brakeRatio = math.clamp(S.takiBrakePercent / 100, 0.05, 0.85)
 	local keepRatio = 1 - brakeRatio
 
-	-- 1) Giảm trực tiếp lực đẩy BodyVelocity / LinearVelocity / VectorForce đúng 1 lần
-	dampenOutwardMoversOnce(targetRoot, flatDir, keepRatio)
-	local hasScaledMover = next(S.takiDampenedMovers) ~= nil
+	local hasScaledMover = dampenOutwardMovers(target, targetRoot, flatDir, keepRatio)
 
-	-- 2) Hãm mượt vận tốc văng ngang (giữ nguyên trục Y và độ lệch ngang tự nhiên)
 	if outSpeed > 5.0 then
 		local sideVel = flatVel - (flatDir * outSpeed)
 		local newOutSpeed = outSpeed
 
-		if not S.takiInitialCutDone and not hasScaledMover then
-			-- Nhịp cắt đầu nhẹ cho chiêu vứt dạng xung lực tức thời (ApplyImpulse / Velocity)
-			newOutSpeed = outSpeed * (1 - brakeRatio * 0.62)
+		if not S.takiInitialCutDone then
+			local cutScale = hasScaledMover and (brakeRatio * 0.35) or (brakeRatio * 0.62)
+			newOutSpeed = outSpeed * (1 - cutScale)
 			S.takiInitialCutDone = true
 		else
-			-- Lực cản gió mượt độc lập với FPS
-			local dragRate = hasScaledMover and (brakeRatio * 1.15) or (brakeRatio * 4.2)
+			local dragRate = hasScaledMover and (brakeRatio * 2.2) or (brakeRatio * 4.2)
 			local decay = math.exp(-dragRate * dt)
 			newOutSpeed = math.max(5.0, outSpeed * decay)
 		end
@@ -1257,38 +1342,96 @@ function F.computeLockCameraCFrame(myChar, myRoot, targetRoot)
 	return CFrame.lookAt(desiredCamPos, focusPoint)
 end
 
-function F.isButtonMatchingSkillKey(btn, keyLower)
-	local sz = btn.AbsoluteSize
-	if sz.X < 18 or sz.Y < 18 or sz.X > 190 or sz.Y > 190 then return false end
-	local nameLower = string.lower(btn.Name)
-	local textLower = btn:IsA("TextButton") and string.lower(btn.Text) or ""
-	if textLower == "" then
-		local childLbl = btn:FindFirstChildWhichIsA("TextLabel", true)
-		if childLbl then textLower = string.lower(childLbl.Text) end
-	end
-	local textTrim = string.match(textLower, "^%s*(.-)%s*$") or ""
+local function nameMatchesSkillKey(nameLower, keyLower)
 	return (nameLower == keyLower)
-		or (textTrim == keyLower)
 		or (string.find(nameLower, "skill" .. keyLower, 1, true) ~= nil)
 		or (string.find(nameLower, "_" .. keyLower, 1, true) ~= nil)
 		or (string.find(nameLower, "key" .. keyLower, 1, true) ~= nil)
+		or (string.find(nameLower, "move" .. keyLower, 1, true) ~= nil)
+end
+
+local function textMatchesSkillKey(rawText, keyLower)
+	local t = string.match(string.lower(rawText or ""), "^%s*(.-)%s*$") or ""
+	return (t == keyLower) or (t == ("[" .. keyLower .. "]")) or (t == ("(" .. keyLower .. ")"))
+end
+
+function F.detectSkillButtonKey(btn)
+	local cached = S.takiSkillButtonKey[btn]
+	if cached then return cached end
+
+	local sz = btn.AbsoluteSize
+	if sz.X >= 18 and sz.Y >= 18 and (sz.X > 220 or sz.Y > 220) then
+		return nil
+	end
+
+	local nameLower = string.lower(btn.Name)
+	local parentLower = btn.Parent and string.lower(btn.Parent.Name) or ""
+
+	for _, keyLower in ipairs({ "e", "r" }) do
+		if nameMatchesSkillKey(nameLower, keyLower) or nameMatchesSkillKey(parentLower, keyLower) then
+			S.takiSkillButtonKey[btn] = keyLower
+			return keyLower
+		end
+		if btn:IsA("TextButton") and textMatchesSkillKey(btn.Text, keyLower) then
+			S.takiSkillButtonKey[btn] = keyLower
+			return keyLower
+		end
+	end
+
+	for _, desc in ipairs(btn:GetDescendants()) do
+		if desc:IsA("TextLabel") then
+			for _, keyLower in ipairs({ "e", "r" }) do
+				if textMatchesSkillKey(desc.Text, keyLower) then
+					S.takiSkillButtonKey[btn] = keyLower
+					return keyLower
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+function F.fireSkillButtonKey(btn)
+	if not S.takiEnabled then return end
+	local key = F.detectSkillButtonKey(btn)
+	if key == "e" then
+		F.onTakiETriggered()
+	elseif key == "r" then
+		F.onTakiRTriggered()
+	end
 end
 
 function F.attachTriggerToGuiButton(btn)
 	if not btn:IsA("GuiButton") or btn:IsDescendantOf(UI.gui) or S.hookedButtons[btn] then return end
 	S.hookedButtons[btn] = true
+
+	-- Nhận diện & ghi nhớ trước khi nút đổi chữ sang số hồi chiêu
+	F.detectSkillButtonKey(btn)
+
 	btn.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			if S.takiEnabled then
-				if F.isButtonMatchingSkillKey(btn, "e") then F.onTakiETriggered()
-				elseif F.isButtonMatchingSkillKey(btn, "r") then F.onTakiRTriggered() end
-			end
+			F.fireSkillButtonKey(btn)
 		end
+	end)
+
+	btn.Activated:Connect(function()
+		F.fireSkillButtonKey(btn)
 	end)
 end
 
 for _, obj in ipairs(playerGui:GetDescendants()) do F.attachTriggerToGuiButton(obj) end
-playerGui.DescendantAdded:Connect(F.attachTriggerToGuiButton)
+playerGui.DescendantAdded:Connect(function(obj)
+	if obj:IsA("GuiButton") then
+		F.attachTriggerToGuiButton(obj)
+	elseif obj:IsA("TextLabel") then
+		local parentBtn = obj:FindFirstAncestorWhichIsA("GuiButton")
+		if parentBtn and not parentBtn:IsDescendantOf(UI.gui) then
+			F.attachTriggerToGuiButton(parentBtn)
+			F.detectSkillButtonKey(parentBtn)
+		end
+	end
+end)
 
 function F.bindSkillKeyInterceptor()
 	ContextActionService:UnbindAction("PreTakiEWatcher")
@@ -1733,6 +1876,16 @@ UI.lowGfxBtn.MouseButton1Click:Connect(function() F.setLowGraphics(not S.lowGfxE
 UI.netOptBtn.MouseButton1Click:Connect(function() F.applyNetOptimization(not S.netOptEnabled) end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if UserInputService:GetFocusedTextBox() then return end
+
+	if S.takiEnabled then
+		if input.KeyCode == Enum.KeyCode.E then
+			F.onTakiETriggered()
+		elseif input.KeyCode == Enum.KeyCode.R then
+			F.onTakiRTriggered()
+		end
+	end
+
 	if gameProcessed then return end
 	if input.KeyCode == S.LOCK_KEY then F.setLockState(not S.isLocked, false) end
 end)
