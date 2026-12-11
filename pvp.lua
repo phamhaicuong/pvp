@@ -33,7 +33,6 @@ local S = {
 	autoRotateConn = nil,
 	lockPitchAngle = 28,
 	camSmoothedFlatDir = nil,
-	camSmoothedAimPos = nil,
 	lastRenderClock = 0,
 
 	-- Hướng (All vũ khí)
@@ -43,8 +42,8 @@ local S = {
 	smoothedTargetVel = Vector3.zero,
 	rawTargetFlatVel = Vector3.zero,
 	prevRawFlatVel = Vector3.zero,
+	lastTargetPos = nil,
 	targetYawRate = 0,
-	targetVertVel = 0,
 	lastTrackedTarget = nil,
 	aimPresetIndex = 2,
 	AIM_PRESETS = {
@@ -53,13 +52,12 @@ local S = {
 		{ label = "Xa (0.20)",  val = 0.20 },
 	},
 
-	-- OWL (Hướng đón đầu chuẩn cao + góc cam rộng êm giống Lock thường)
+	-- OWL (Chuẩn hóa từ log đo thực tế: 2D phẳng, hằng tốc, Pre-Aim + Snap tức thì)
 	owlEnabled = false,
-	owlLeadPercent = 100,       -- Hệ số tinh chỉnh đón đầu (50 -> 160%)
-	owlUseWindup = true,        -- Bù độ trễ ra chiêu (đếm ngược tới lúc đạn thoát)
-	owlUsePingComp = true,      -- Tự bù nửa ping thực tế
-	owlArcPredict = true,       -- Đón cung tròn khi địch chạy vòng + bắt dash nhanh
-	owlCamMode = 1,             -- 1 = Góc rộng êm (như Lock thường), 2 = Bám tâm 3D (êm)
+	owlLeadPercent = 100,       -- Tinh chỉnh độ đón đầu (50 -> 150%)
+	owlUseWindup = true,        -- Bù độ trễ ra chiêu (Pre-Aim sẵn + đếm ngược khi bắn)
+	owlUsePingComp = true,      -- Bù 80% ping thực tế (2 chiều hiển thị + gửi lệnh)
+	owlArcPredict = true,       -- Đón cung tròn khi địch chạy vòng + bắt CFrame dash
 	owlPresetIndex = 2,
 	OWL_PRESETS = {
 		{ label = "Nhẹ (85%)",    pct = 85 },
@@ -67,41 +65,41 @@ local S = {
 		{ label = "Gắt (115%)",   pct = 115 },
 	},
 	OWL_SKILLS = {
-		DEFAULT = {
-			label = "Chờ chiêu",
-			speed = 540,
-			windup = 0.08,
-			barrageLead = 0.04,
-			spawnOffset = 8,
-			maxRange = 300,
+		PRE_CLOSE = {
+			label = "Sẵn E/R",
+			speed = 430,
+			windup = 0.25,
+			barrageLead = 0.03,
+			spawnOffset = 6,
+			maxRange = 200,
 			activeTime = 0,
 			barrage = false,
 		},
 		E = {
 			label = "E (RS1)",
-			speed = 450,
-			windup = 0.22,
-			barrageLead = 0.04,
+			speed = 455,
+			windup = 0.24,
+			barrageLead = 0.03,
 			spawnOffset = 6,
-			maxRange = 300,
-			activeTime = 0.55,
+			maxRange = 303,
+			activeTime = 0.52,
 			barrage = false,
 		},
 		R = {
 			label = "R (RS2)",
 			speed = 400,
-			windup = 0.23,
-			barrageLead = 0.04,
+			windup = 0.27,
+			barrageLead = 0.03,
 			spawnOffset = 5,
 			maxRange = 200,
-			activeTime = 0.55,
+			activeTime = 0.56,
 			barrage = false,
 		},
 		F = {
 			label = "F (RS3)",
 			speed = 800,
-			windup = 0.20,
-			barrageLead = 0.04,
+			windup = 0.22,
+			barrageLead = 0.03,
 			spawnOffset = 25,
 			maxRange = 340,
 			activeTime = 2.05,
@@ -113,11 +111,12 @@ local S = {
 		["2173732887"] = "R", -- RS2
 		["2174030443"] = "F", -- RS3
 	},
-	owlActiveSkill = "DEFAULT",
+	owlActiveSkill = "AUTO",
 	owlSkillStart = 0,
 	owlSkillUntil = 0,
 	owlLastInputSkill = nil,
 	owlLastInputAt = 0,
+	owlLastComputedLead = 0,
 	owlAnimConn = nil,
 	lastOwlUiUpdate = 0,
 
@@ -291,7 +290,7 @@ UI.drawerBtn   = makeTopBtn(475, 47, "Menu ▼",     Color3.fromRGB(225, 235, 25
 -- =========================================================================
 UI.drawer = Instance.new("Frame")
 UI.drawer.Name = "BuffDrawer"
-UI.drawer.Size = UDim2.new(0, 376, 0, 296)
+UI.drawer.Size = UDim2.new(0, 376, 0, 290)
 UI.drawer.Position = UDim2.new(1, -376, 1, 6)
 UI.drawer.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
 UI.drawer.BorderSizePixel = 0
@@ -346,7 +345,7 @@ local function makeTabPage(name, canvasHeight)
 	return sf
 end
 
-UI.pageOwl   = makeTabPage("PageOwl",   316)
+UI.pageOwl   = makeTabPage("PageOwl",   286)
 UI.pageTaki  = makeTabPage("PageTaki",  226)
 UI.pageChung = makeTabPage("PageChung", 370)
 
@@ -417,7 +416,7 @@ local function makeSmallBtn(parent, xPos, yPos, width, text, color)
 end
 
 -- =========================================================================
--- TAB 1: OWL (HƯỚNG ĐÓN ĐẦU + GÓC CAM RỘNG ÊM + VIỀN XANH LÁ TRONG TẦM)
+-- TAB 1: OWL (HƯỚNG ĐÓN ĐẦU CHUẨN HÓA 2D + PRE-AIM + VIỀN XANH LÁ)
 -- =========================================================================
 makeLabel(UI.pageOwl, 8, "Hướng riêng OWL:")
 UI.owlPanelToggleBtn = makeSmallBtn(UI.pageOwl, 144, 8, 212, "TẮT", Color3.fromRGB(130, 145, 175))
@@ -431,16 +430,13 @@ UI.owlWindupBtn = makeSmallBtn(UI.pageOwl, 144, 72, 102, "Delay: BẬT", Color3.
 UI.owlPingBtn   = makeSmallBtn(UI.pageOwl, 254, 72, 102, "Ping: BẬT",  Color3.fromRGB(20, 150, 110))
 
 makeLabel(UI.pageOwl, 104, "Đón cua & Dash:")
-UI.owlArcBtn = makeSmallBtn(UI.pageOwl, 144, 104, 212, "BẬT (Đón cung tròn êm)", Color3.fromRGB(20, 150, 110))
-
-makeLabel(UI.pageOwl, 136, "Góc Cam OWL:")
-UI.owlCamModeBtn = makeSmallBtn(UI.pageOwl, 144, 136, 212, "Góc rộng êm (Như Lock)", Color3.fromRGB(30, 110, 230))
+UI.owlArcBtn = makeSmallBtn(UI.pageOwl, 144, 104, 212, "BẬT (Đón cung + CFrame Dash)", Color3.fromRGB(20, 150, 110))
 
 UI.owlStatusLabel = Instance.new("TextLabel")
-UI.owlStatusLabel.Size = UDim2.new(1, -20, 0, 42)
-UI.owlStatusLabel.Position = UDim2.new(0, 10, 0, 168)
+UI.owlStatusLabel.Size = UDim2.new(1, -20, 0, 44)
+UI.owlStatusLabel.Position = UDim2.new(0, 10, 0, 138)
 UI.owlStatusLabel.BackgroundColor3 = Color3.fromRGB(224, 240, 252)
-UI.owlStatusLabel.Text = "Chiêu: Chờ chiêu (540 st/s) | Cự ly: --m\nTầm bắn: R(200) -- | E(300) -- | F(340) --"
+UI.owlStatusLabel.Text = "Chiêu: Sẵn E/R (430 st/s) | Đón: --s | Cự ly: --m\nTầm bắn: R(200) -- | E(303) -- | F(340) --"
 UI.owlStatusLabel.TextColor3 = Color3.fromRGB(15, 70, 115)
 UI.owlStatusLabel.Font = Enum.Font.GothamBold
 UI.owlStatusLabel.TextSize = 11
@@ -450,10 +446,10 @@ Instance.new("UICorner", UI.owlStatusLabel).CornerRadius = UDim.new(0, 6)
 
 do
 	local note = Instance.new("TextLabel")
-	note.Size = UDim2.new(1, -20, 0, 88)
-	note.Position = UDim2.new(0, 10, 0, 218)
+	note.Size = UDim2.new(1, -20, 0, 92)
+	note.Position = UDim2.new(0, 10, 0, 188)
 	note.BackgroundColor3 = Color3.fromRGB(235, 241, 252)
-	note.Text = "• Viền XANH LÁ: Địch trong tầm ít nhất 1/3 chiêu (<=340m).\n• Viền ĐỎ: Ngoài tầm cả 3 chiêu (>340m).\n• Góc rộng êm giữ đúng góc nhìn cao rộng như Lock thường và khử rung.\n• E: 450 st/s (300m) | R: 400 st/s (200m) | F: 800 st/s (340m)."
+	note.Text = "• Viền XANH LÁ: Trong tầm ít nhất 1/3 chiêu (<=340m) | ĐỎ: Ngoài tầm.\n• Tự Pre-Aim sẵn theo cự ly & xoay Snap tức thì ngay lúc bấm E/R/F.\n• E: 455 st/s (tỏa ±1.5°/4.5°) | R: 400 st/s (200m) | F: 800 st/s (340m).\n• Cam giữ nguyên góc rộng êm như Lock thường (đạn bay phẳng 0°)."
 	note.TextColor3 = Color3.fromRGB(45, 65, 110)
 	note.Font = Enum.Font.Gotham
 	note.TextSize = 11
@@ -602,7 +598,6 @@ end
 
 function F.resetCameraSmoothing()
 	S.camSmoothedFlatDir = nil
-	S.camSmoothedAimPos = nil
 end
 
 function F.getCharacterParts()
@@ -741,7 +736,7 @@ function F.fixTouchAndCamera()
 end
 
 -- =========================================================================
--- HƯỚNG ĐÓN ĐẦU RIÊNG CHO OWL (CUNG TRÒN + LẶP 2 BƯỚC) + HƯỚNG CHUNG
+-- HƯỚNG ĐÓN ĐẦU OWL CHUẨN HÓA (2D PHẲNG + PRE-AIM + SNAP + CUNG TRÒN)
 -- =========================================================================
 local function rotateFlatXZ(v, angle)
 	local c = math.cos(angle)
@@ -751,16 +746,37 @@ end
 
 function F.predictFlatDisplacement(v0, yawRate, t)
 	if t <= 0 or v0.Magnitude < 0.05 then return Vector3.zero end
-	if not S.owlArcPredict or math.abs(yawRate) < 0.12 then
+	if not S.owlArcPredict or math.abs(yawRate) < 0.14 then
 		return v0 * t
 	end
-	local theta = math.clamp(yawRate * t * 0.60, -1.05, 1.05)
+	local theta = math.clamp(yawRate * t * 0.62, -1.05, 1.05)
 	if math.abs(theta) < 0.03 then
 		return v0 * t
 	end
 	local half = theta * 0.5
 	local chordScale = math.sin(half) / half
 	return rotateFlatXZ(v0, half) * (t * chordScale)
+end
+
+function F.getOwlSkillProfile(dist)
+	local now = os.clock()
+	if S.owlActiveSkill ~= "AUTO" and now > S.owlSkillUntil then
+		S.owlActiveSkill = "AUTO"
+		F.updateOwlVisual()
+	end
+
+	if S.owlActiveSkill ~= "AUTO" and S.OWL_SKILLS[S.owlActiveSkill] then
+		return S.OWL_SKILLS[S.owlActiveSkill], true
+	end
+
+	-- Tự chọn sẵn thông số Pre-Aim tối ưu theo cự ly ngay trước khi bấm chiêu
+	if dist <= 200 then
+		return S.OWL_SKILLS.PRE_CLOSE, false
+	elseif dist <= 303 then
+		return S.OWL_SKILLS.E, false
+	else
+		return S.OWL_SKILLS.F, false
+	end
 end
 
 function F.updateOwlVisual()
@@ -791,10 +807,28 @@ function F.updateOwlVisual()
 end
 
 function F.resetOwlSkillState()
-	S.owlActiveSkill = "DEFAULT"
+	S.owlActiveSkill = "AUTO"
 	S.owlSkillStart = 0
 	S.owlSkillUntil = 0
+	S.owlLastComputedLead = 0
 	F.updateOwlVisual()
+end
+
+function F.snapOwlAimNow()
+	if not S.owlEnabled or not S.isLocked or not S.lockedTarget then return end
+	local myChar, hum, myRoot = F.getCharacterParts()
+	if not myRoot or not hum or hum.Health <= 0 then return end
+	if not F.isTargetAlive(S.lockedTarget, myChar) then return end
+	local targetRoot = F.getModelRootPart(S.lockedTarget)
+	if not targetRoot then return end
+
+	if hum.AutoRotate then hum.AutoRotate = false end
+	local myPos = myRoot.Position
+	local aimPos = F.getOwlPredictedAimPosition(myPos, targetRoot)
+	local flatVec = Vector3.new(aimPos.X - myPos.X, 0, aimPos.Z - myPos.Z)
+	if flatVec.Magnitude > 0.05 then
+		myRoot.CFrame = CFrame.lookAt(myPos, myPos + flatVec.Unit)
+	end
 end
 
 function F.onOwlSkillTriggered(skillKey, source)
@@ -804,7 +838,7 @@ function F.onOwlSkillTriggered(skillKey, source)
 
 	local now = os.clock()
 	if source == "ANIM" then
-		if S.owlLastInputSkill == skillKey and (now - S.owlLastInputAt) < 0.25 then
+		if S.owlLastInputSkill == skillKey and (now - S.owlLastInputAt) < 0.28 then
 			S.owlSkillStart = math.min(S.owlSkillStart, now - 0.08)
 			S.owlSkillUntil = math.max(S.owlSkillUntil, S.owlSkillStart + prof.activeTime)
 			return
@@ -820,6 +854,11 @@ function F.onOwlSkillTriggered(skillKey, source)
 	S.owlActiveSkill = skillKey
 	S.owlSkillUntil = S.owlSkillStart + prof.activeTime
 	F.updateOwlVisual()
+
+	-- Xoay tức thì nhân vật theo đúng thông số chiêu vừa bấm trước khi game chốt hướng
+	if source == "INPUT" then
+		F.snapOwlAimNow()
+	end
 end
 
 function F.bindOwlAnimWatcher(char)
@@ -869,92 +908,90 @@ function F.getOwlPredictedAimPosition(myPos, targetRoot)
 	local targetPos = targetRoot.Position
 	local vTarget = S.smoothedTargetVel
 	local speed = vTarget.Magnitude
-	if speed < 1.8 and math.abs(S.targetVertVel) < 4 then return targetPos end
-
-	local now = os.clock()
-	if S.owlActiveSkill ~= "DEFAULT" and now > S.owlSkillUntil then
-		S.owlActiveSkill = "DEFAULT"
-		F.updateOwlVisual()
+	if speed < 1.5 then
+		S.owlLastComputedLead = 0
+		return targetPos
 	end
 
-	local prof = S.OWL_SKILLS[S.owlActiveSkill] or S.OWL_SKILLS.DEFAULT
 	local flatDelta = Vector3.new(targetPos.X - myPos.X, 0, targetPos.Z - myPos.Z)
 	local dist = flatDelta.Magnitude
+	local prof, isCasting = F.getOwlSkillProfile(dist)
+	local now = os.clock()
 
+	-- Khi chưa bấm: Pre-Aim sẵn trọn windup để nếu game chốt hướng lúc t=0 vẫn trúng ngay
+	-- Khi đang bấm: đếm ngược windup tới đúng lúc đạn spawn để nếu game chốt lúc spawn vẫn chuẩn
 	local windupComp = 0
 	if S.owlUseWindup then
-		if S.owlActiveSkill == "DEFAULT" then
+		if not isCasting then
 			windupComp = prof.windup
 		else
 			local elapsed = math.max(0, now - S.owlSkillStart)
 			if prof.barrage then
 				windupComp = (elapsed < prof.windup) and (prof.windup - elapsed) or prof.barrageLead
 			else
-				windupComp = math.max(0.015, prof.windup - elapsed)
+				windupComp = math.max(0, prof.windup - elapsed)
 			end
 		end
 	end
 
+	-- Bù 80% RTT ping (vị trí hiển thị quá khứ + thời gian gói tin tới server)
 	local pingComp = 0
 	if S.owlUsePingComp then
-		pingComp = math.clamp(F.getLivePingMs() / 1000, 0, 0.28) * 0.5
+		pingComp = math.clamp(F.getLivePingMs() / 1000, 0, 0.30) * 0.80
 	end
 
-	local pointBlankGuard = math.clamp((dist - 2) / 4, 0, 1)
-	local leadScale = math.clamp(S.owlLeadPercent / 100, 0.5, 1.6)
+	local pointBlankGuard = math.clamp((dist - 2.5) / 5.0, 0, 1)
+	local leadScale = math.clamp(S.owlLeadPercent / 100, 0.5, 1.5)
 	local baseDelay = (windupComp + pingComp) * pointBlankGuard
 
+	-- Giải lặp 2 bước trên mặt phẳng 2D XZ (đạn OWL bay phẳng 0°)
 	local effDist1 = math.max(0, dist - prof.spawnOffset)
 	local effDelta1 = (dist > 0.05) and (flatDelta.Unit * effDist1) or Vector3.zero
-	local flightTime = F.solveBallisticInterceptTime(effDelta1, vTarget, prof.speed)
+	local flight1 = F.solveBallisticInterceptTime(effDelta1, vTarget, prof.speed)
 
-	local totalLead = math.clamp((baseDelay + flightTime) * leadScale, 0.01, 0.78)
-	local estDisp = F.predictFlatDisplacement(vTarget, S.targetYawRate, totalLead)
+	local estLead = math.clamp((baseDelay + flight1) * leadScale, 0.01, 0.92)
+	local estDisp = F.predictFlatDisplacement(vTarget, S.targetYawRate, estLead)
 	local predDist = (flatDelta + estDisp).Magnitude
-	local refinedFlight = math.max(0, predDist - prof.spawnOffset) / prof.speed
+	local flight2 = math.max(0, predDist - prof.spawnOffset) / prof.speed
 
-	totalLead = math.clamp((baseDelay + refinedFlight) * leadScale, 0.01, 0.78)
+	local totalLead = math.clamp((baseDelay + flight2) * leadScale, 0.01, 0.92)
 
-	-- Giảm mượt theo tỷ lệ tốc độ hiện tại (bỏ bước cắt gắt gây giật hình)
+	-- Nếu địch đang giảm tốc rõ rệt thì hạ mượt độ đón để tránh vọt quá đầu
 	local rawSpd = S.rawTargetFlatVel.Magnitude
-	local brakeFactor = (speed > 2.0) and math.clamp(rawSpd / speed, 0.45, 1.0) or 1.0
+	local brakeFactor = (speed > 2.0) and math.clamp(rawSpd / speed, 0.48, 1.0) or 1.0
 	totalLead *= brakeFactor
 
+	S.owlLastComputedLead = totalLead
 	local finalFlatDisp = F.predictFlatDisplacement(vTarget, S.targetYawRate, totalLead)
 
-	local yDisp = 0
-	if S.owlArcPredict and S.owlCamMode == 2 and math.abs(S.targetVertVel) > 5 then
-		local tY = math.min(totalLead, 0.40)
-		yDisp = math.clamp(S.targetVertVel * tY - 0.5 * workspace.Gravity * tY * tY, -8, 14)
-	end
-
-	return Vector3.new(targetPos.X + finalFlatDisp.X, targetPos.Y + yDisp, targetPos.Z + finalFlatDisp.Z)
+	return Vector3.new(targetPos.X + finalFlatDisp.X, targetPos.Y, targetPos.Z + finalFlatDisp.Z)
 end
 
 function F.updateOwlStatusReadout()
 	if not UI.drawer.Visible or not UI.pageOwl.Visible then return end
-	local prof = S.OWL_SKILLS[S.owlActiveSkill] or S.OWL_SKILLS.DEFAULT
 
+	local dist = 0
 	local distText = "--m"
-	local rangeLine = "Tầm bắn: R(200) -- | E(300) -- | F(340) --"
+	local rangeLine = "Tầm bắn: R(200) -- | E(303) -- | F(340) --"
 	local _, _, myRoot = F.getCharacterParts()
 	if myRoot and S.isLocked and S.lockedTarget then
 		local tr = F.getModelRootPart(S.lockedTarget)
 		if tr then
-			local d = (Vector3.new(tr.Position.X - myRoot.Position.X, 0, tr.Position.Z - myRoot.Position.Z)).Magnitude
-			distText = string.format("%dm", math.floor(d + 0.5))
+			dist = (Vector3.new(tr.Position.X - myRoot.Position.X, 0, tr.Position.Z - myRoot.Position.Z)).Magnitude
+			distText = string.format("%dm", math.floor(dist + 0.5))
 			rangeLine = string.format(
-				"Tầm bắn: R(200) %s | E(300) %s | F(340) %s",
-				d <= 200 and "OK" or "XA",
-				d <= 300 and "OK" or "XA",
-				d <= 340 and "OK" or "XA"
+				"Tầm bắn: R(200) %s | E(303) %s | F(340) %s",
+				dist <= 200 and "OK" or "XA",
+				dist <= 303 and "OK" or "XA",
+				dist <= 340 and "OK" or "XA"
 			)
 		end
 	end
 
+	local prof = F.getOwlSkillProfile(dist > 0 and dist or 120)
 	UI.owlStatusLabel.Text = string.format(
-		"Chiêu: %s (%d st/s) | Cự ly: %s\n%s",
-		prof.label, prof.speed, distText, rangeLine
+		"Chiêu: %s (%d st/s) | Đón: %.2fs | Cự ly: %s\n%s",
+		prof.label, prof.speed, S.owlLastComputedLead, distText, rangeLine
 	)
 end
 
@@ -963,8 +1000,8 @@ function F.updateSmoothedTargetVelocity(dt)
 		S.smoothedTargetVel = Vector3.zero
 		S.rawTargetFlatVel = Vector3.zero
 		S.prevRawFlatVel = Vector3.zero
+		S.lastTargetPos = nil
 		S.targetYawRate = 0
-		S.targetVertVel = 0
 		S.lastTrackedTarget = nil
 		F.resetCameraSmoothing()
 		return
@@ -974,24 +1011,45 @@ function F.updateSmoothedTargetVelocity(dt)
 		S.smoothedTargetVel = Vector3.zero
 		S.rawTargetFlatVel = Vector3.zero
 		S.prevRawFlatVel = Vector3.zero
+		S.lastTargetPos = nil
 		S.targetYawRate = 0
-		S.targetVertVel = 0
 		F.resetCameraSmoothing()
 	end
 	local targetRoot = F.getModelRootPart(S.lockedTarget)
 	if not targetRoot then
 		S.smoothedTargetVel = Vector3.zero
 		S.rawTargetFlatVel = Vector3.zero
+		S.lastTargetPos = nil
 		S.targetYawRate = 0
-		S.targetVertVel = 0
 		return
 	end
 
+	local pos = targetRoot.Position
 	local rawVel = targetRoot.AssemblyLinearVelocity
-	local flatRaw = Vector3.new(rawVel.X, 0, rawVel.Z)
-	if flatRaw.Magnitude > 130 then flatRaw = flatRaw.Unit * 130 end
+	local physFlat = Vector3.new(rawVel.X, 0, rawVel.Z)
 
-	-- Lọc tốc độ bẻ cua (rad/s) êm hơn để khử rung khi địch lắc nhẹ
+	-- Đo thêm vận tốc dịch chuyển vị trí thực tế (bắt được cả CFrame/Tween Dash)
+	local flatRaw = physFlat
+	if S.lastTargetPos and dt > 0.002 then
+		local posDelta = Vector3.new(pos.X - S.lastTargetPos.X, 0, pos.Z - S.lastTargetPos.Z)
+		local posVel = posDelta / dt
+		local posSpd = posVel.Magnitude
+		local physSpd = physFlat.Magnitude
+		if posSpd < 150 then
+			if S.owlEnabled and S.owlArcPredict and posSpd > physSpd + 10 then
+				flatRaw = posVel
+			elseif physSpd > 1 then
+				flatRaw = physFlat * 0.65 + posVel * 0.35
+			else
+				flatRaw = posVel
+			end
+		end
+	end
+	S.lastTargetPos = pos
+
+	if flatRaw.Magnitude > 135 then flatRaw = flatRaw.Unit * 135 end
+
+	-- Lọc tốc độ bẻ cua (rad/s) êm để đón cung tròn không rung
 	if S.prevRawFlatVel.Magnitude > 8 and flatRaw.Magnitude > 8 then
 		local u1 = S.prevRawFlatVel.Unit
 		local u2 = flatRaw.Unit
@@ -1000,7 +1058,7 @@ function F.updateSmoothedTargetVelocity(dt)
 		local dAngle = math.atan2(crossY, dot)
 		if math.abs(dAngle) < 0.015 then dAngle = 0 end
 		local instYaw = math.clamp(dAngle / math.max(dt, 0.01), -3.8, 3.8)
-		local yawAlpha = math.clamp(1 - math.exp(-dt * 6), 0.05, 0.24)
+		local yawAlpha = math.clamp(1 - math.exp(-dt * 6.5), 0.05, 0.25)
 		S.targetYawRate = S.targetYawRate + (instYaw - S.targetYawRate) * yawAlpha
 	else
 		S.targetYawRate = S.targetYawRate * math.exp(-dt * 12)
@@ -1008,7 +1066,6 @@ function F.updateSmoothedTargetVelocity(dt)
 
 	S.prevRawFlatVel = flatRaw
 	S.rawTargetFlatVel = flatRaw
-	S.targetVertVel = rawVel.Y
 
 	local prevSpd = S.smoothedTargetVel.Magnitude
 	local rawSpd = flatRaw.Magnitude
@@ -1023,7 +1080,7 @@ function F.updateSmoothedTargetVelocity(dt)
 			respondRate = 40
 		end
 	end
-	local alpha = math.clamp(1 - math.exp(-dt * respondRate), 0.14, 0.72)
+	local alpha = math.clamp(1 - math.exp(-dt * respondRate), 0.14, 0.75)
 	S.smoothedTargetVel = S.smoothedTargetVel:Lerp(flatRaw, alpha)
 end
 
@@ -1715,11 +1772,10 @@ function F.computeLockCameraCFrame(myChar, myRoot, targetRoot, dt)
 	local rawFlatDir = (flatVec.Magnitude > 0.05) and flatVec.Unit
 		or Vector3.new(myRoot.CFrame.LookVector.X, 0, myRoot.CFrame.LookVector.Z).Unit
 
-	-- Làm mượt góc quay camera khi bật OWL để triệt tiêu rung lắc
+	-- Làm mượt xoay ngang camera khi bật OWL để giữ góc rộng cao thoáng, không rung
 	local flatDir = rawFlatDir
 	if S.owlEnabled then
-		local smoothRate = (S.owlCamMode == 1) and 10 or 14
-		local alpha = math.clamp(1 - math.exp(-(dt or 0.016) * smoothRate), 0.08, 0.40)
+		local alpha = math.clamp(1 - math.exp(-(dt or 0.016) * 9), 0.06, 0.35)
 		if S.camSmoothedFlatDir and S.camSmoothedFlatDir.Magnitude > 0.01 then
 			local blended = S.camSmoothedFlatDir:Lerp(rawFlatDir, alpha)
 			flatDir = (blended.Magnitude > 0.01) and blended.Unit or rawFlatDir
@@ -1729,31 +1785,9 @@ function F.computeLockCameraCFrame(myChar, myRoot, targetRoot, dt)
 		S.camSmoothedFlatDir = rawFlatDir
 	end
 
-	local pitchRad = math.rad(S.lockPitchAngle)
-
-	-- Tùy chọn 2: Bám tâm 3D có làm mượt
-	if S.owlEnabled and S.owlCamMode == 2 then
-		local smoothAim = aimPos
-		local alpha = math.clamp(1 - math.exp(-(dt or 0.016) * 12), 0.08, 0.40)
-		if S.camSmoothedAimPos then
-			smoothAim = S.camSmoothedAimPos:Lerp(aimPos, alpha)
-		end
-		S.camSmoothedAimPos = smoothAim
-
-		local camOrigin = myPos + Vector3.new(0, 2.2, 0)
-		local desiredCamPos = camOrigin + Vector3.new(0, math.sin(pitchRad) * S.currentZoom, 0) - (flatDir * (math.cos(pitchRad) * S.currentZoom))
-
-		local rayParams = RaycastParams.new()
-		rayParams.FilterType = Enum.RaycastFilterType.Exclude
-		rayParams.FilterDescendantsInstances = { myChar, S.lockedTarget }
-		local wallHit = workspace:Raycast(camOrigin, desiredCamPos - camOrigin, rayParams)
-		if wallHit then desiredCamPos = wallHit.Position - (desiredCamPos - camOrigin).Unit * 1.2 end
-		return CFrame.lookAt(desiredCamPos, smoothAim)
-	end
-
-	-- Mặc định: Góc rộng cao thoáng giống Lock thường, tính cự ly theo vị trí thật để không giật zoom
 	local targetFlatDist = Vector3.new(targetRoot.Position.X - myPos.X, 0, targetRoot.Position.Z - myPos.Z).Magnitude
 	local focusPoint = myPos + flatDir * math.min(targetFlatDist * 0.45, 25) + Vector3.new(0, 1.5, 0)
+	local pitchRad = math.rad(S.lockPitchAngle)
 	local desiredCamPos = focusPoint + Vector3.new(0, math.sin(pitchRad) * S.currentZoom, 0) - (flatDir * (math.cos(pitchRad) * S.currentZoom))
 
 	local rayParams = RaycastParams.new()
@@ -1870,17 +1904,17 @@ function F.bindSkillKeyInterceptor()
 	ContextActionService:BindActionAtPriority("PreSkillEWatcher", function(_, state)
 		if state == Enum.UserInputState.Begin then F.dispatchSkillInput("e") end
 		return Enum.ContextActionResult.Pass
-	end, false, 3499, Enum.KeyCode.E)
+	end, false, 3500, Enum.KeyCode.E)
 
 	ContextActionService:BindActionAtPriority("PreSkillRWatcher", function(_, state)
 		if state == Enum.UserInputState.Begin then F.dispatchSkillInput("r") end
 		return Enum.ContextActionResult.Pass
-	end, false, 3498, Enum.KeyCode.R)
+	end, false, 3499, Enum.KeyCode.R)
 
 	ContextActionService:BindActionAtPriority("PreSkillFWatcher", function(_, state)
 		if state == Enum.UserInputState.Begin then F.dispatchSkillInput("f") end
 		return Enum.ContextActionResult.Pass
-	end, false, 3497, Enum.KeyCode.F)
+	end, false, 3498, Enum.KeyCode.F)
 end
 
 -- =========================================================================
@@ -2018,8 +2052,8 @@ function F.setLockState(state, isFromAuto)
 		S.smoothedTargetVel = Vector3.zero
 		S.rawTargetFlatVel = Vector3.zero
 		S.prevRawFlatVel = Vector3.zero
+		S.lastTargetPos = nil
 		S.targetYawRate = 0
-		S.targetVertVel = 0
 		S.lastTrackedTarget = nil
 		if not isFromAuto and S.autoLockEnabled then
 			S.autoLockEnabled = false
@@ -2115,7 +2149,7 @@ RunService.Heartbeat:Connect(function(dt)
 	S.frameCounter += 1
 	F.updateSmoothedTargetVelocity(dt)
 
-	if S.owlEnabled and S.owlActiveSkill ~= "DEFAULT" and now > S.owlSkillUntil then
+	if S.owlEnabled and S.owlActiveSkill ~= "AUTO" and now > S.owlSkillUntil then
 		F.resetOwlSkillState()
 	end
 
@@ -2293,7 +2327,7 @@ UI.owlPresetBtn.MouseButton1Click:Connect(function()
 end)
 
 UI.owlLeadPctBox.FocusLost:Connect(function()
-	S.owlLeadPercent = math.clamp(math.floor((tonumber(UI.owlLeadPctBox.Text) or 100) + 0.5), 50, 160)
+	S.owlLeadPercent = math.clamp(math.floor((tonumber(UI.owlLeadPctBox.Text) or 100) + 0.5), 50, 150)
 	UI.owlLeadPctBox.Text = tostring(S.owlLeadPercent)
 	F.updateOwlVisual()
 end)
@@ -2312,15 +2346,8 @@ end)
 
 UI.owlArcBtn.MouseButton1Click:Connect(function()
 	S.owlArcPredict = not S.owlArcPredict
-	UI.owlArcBtn.Text = S.owlArcPredict and "BẬT (Đón cung tròn êm)" or "TẮT (Đón thẳng cơ bản)"
+	UI.owlArcBtn.Text = S.owlArcPredict and "BẬT (Đón cung + CFrame Dash)" or "TẮT (Đón thẳng cơ bản)"
 	UI.owlArcBtn.BackgroundColor3 = S.owlArcPredict and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
-end)
-
-UI.owlCamModeBtn.MouseButton1Click:Connect(function()
-	S.owlCamMode = (S.owlCamMode == 1) and 2 or 1
-	UI.owlCamModeBtn.Text = (S.owlCamMode == 1) and "Góc rộng êm (Như Lock)" or "Bám tâm 3D (Êm)"
-	UI.owlCamModeBtn.BackgroundColor3 = (S.owlCamMode == 1) and Color3.fromRGB(30, 110, 230) or Color3.fromRGB(0, 145, 195)
-	F.resetCameraSmoothing()
 end)
 
 -- Tab TAKI
@@ -2454,8 +2481,8 @@ function F.onCharacterReady(char)
 	S.smoothedTargetVel = Vector3.zero
 	S.rawTargetFlatVel = Vector3.zero
 	S.prevRawFlatVel = Vector3.zero
+	S.lastTargetPos = nil
 	S.targetYawRate = 0
-	S.targetVertVel = 0
 	S.lastTrackedTarget = nil
 	F.resetCameraSmoothing()
 	F.resetOwlSkillState()
