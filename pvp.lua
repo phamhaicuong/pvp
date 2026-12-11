@@ -47,6 +47,72 @@ local S = {
 		{ label = "Xa (0.20)",  val = 0.20 },
 	},
 
+	-- OWL (Hướng đón đầu riêng theo tốc độ đạn & độ trễ thực của SSS Owl)
+	owlEnabled = false,
+	owlLeadPercent = 100,       -- Hệ số tinh chỉnh đón đầu (50 -> 160%)
+	owlUseWindup = true,        -- Bù độ trễ ra chiêu (đếm ngược tới lúc đạn thoát)
+	owlUsePingComp = true,      -- Tự bù nửa ping thực tế
+	owlPresetIndex = 2,
+	OWL_PRESETS = {
+		{ label = "Nhẹ (80%)",   pct = 80 },
+		{ label = "Chuẩn (100%)", pct = 100 },
+		{ label = "Mạnh (120%)", pct = 120 },
+	},
+	OWL_SKILLS = {
+		DEFAULT = {
+			label = "Chờ chiêu",
+			speed = 540,
+			windup = 0.07,
+			barrageLead = 0.04,
+			spawnOffset = 8,
+			maxRange = 300,
+			activeTime = 0,
+			barrage = false,
+		},
+		E = {
+			label = "E (RS1)",
+			speed = 450,
+			windup = 0.22,
+			barrageLead = 0.04,
+			spawnOffset = 6,
+			maxRange = 300,
+			activeTime = 0.55,
+			barrage = false,
+		},
+		R = {
+			label = "R (RS2)",
+			speed = 400,
+			windup = 0.23,
+			barrageLead = 0.04,
+			spawnOffset = 5,
+			maxRange = 200,
+			activeTime = 0.55,
+			barrage = false,
+		},
+		F = {
+			label = "F (RS3)",
+			speed = 800,
+			windup = 0.20,
+			barrageLead = 0.04,
+			spawnOffset = 25,
+			maxRange = 340,
+			activeTime = 2.05,
+			barrage = true,
+		},
+	},
+	OWL_ANIM_IDS = {
+		["2173389019"] = "E", -- RS1
+		["2173732887"] = "R", -- RS2
+		["2174030443"] = "F", -- RS3
+	},
+	owlActiveSkill = "DEFAULT",
+	owlSkillStart = 0,
+	owlSkillUntil = 0,
+	owlLastInputSkill = nil,
+	owlLastInputAt = 0,
+	owlAnimConn = nil,
+	lastOwlUiUpdate = 0,
+
 	-- TAKI (Hãm nhẹ lực vứt chiêu E cho Mobile)
 	takiEnabled = false,
 	takiBrakePercent = 38,     -- % lực vứt bị hãm nhẹ (10 -> 80)
@@ -73,7 +139,7 @@ local S = {
 	takiDampenedMovers = newWeakKeyTable(),
 
 	hookedButtons = newWeakKeyTable(),
-	takiSkillButtonKey = newWeakKeyTable(),
+	skillButtonKey = newWeakKeyTable(),
 
 	-- Chung: Buff, ESP, Fix Lag, Giảm nghẽn
 	speedEnabled = false,
@@ -164,8 +230,8 @@ UI.espFolder.Parent = UI.gui
 -- =========================================================================
 UI.container = Instance.new("Frame")
 UI.container.Name = "LockContainer"
-UI.container.Size = UDim2.new(0, 478, 0, 38)
-UI.container.Position = UDim2.new(1, -490, 0.14, 0)
+UI.container.Size = UDim2.new(0, 526, 0, 38)
+UI.container.Position = UDim2.new(1, -536, 0.14, 0)
 UI.container.BackgroundColor3 = Color3.fromRGB(245, 248, 255)
 UI.container.BorderSizePixel = 0
 UI.container.Active = true
@@ -203,16 +269,17 @@ local function makeTopBtn(xPos, width, text, bgColor, textColor)
 	return btn
 end
 
-UI.lockBtn     = makeTopBtn(26,  78, "LOCK: TẮT",  Color3.fromRGB(230, 238, 252), Color3.fromRGB(25, 65, 150))
-UI.autoLockBtn = makeTopBtn(107, 56, "Auto: OFF",  Color3.fromRGB(130, 145, 175))
-UI.camBtn      = makeTopBtn(166, 52, "Cam: OFF",   Color3.fromRGB(130, 145, 175))
-UI.dirBtn      = makeTopBtn(221, 64, "Hướng: OFF", Color3.fromRGB(130, 145, 175))
-UI.takiTopBtn  = makeTopBtn(288, 76, "TAKI: OFF",  Color3.fromRGB(130, 145, 175))
-UI.fixTouchBtn = makeTopBtn(367, 58, "Fix Cảm",    Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
-UI.drawerBtn   = makeTopBtn(428, 46, "Menu ▼",     Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
+UI.lockBtn     = makeTopBtn(26,  74, "LOCK: TẮT",  Color3.fromRGB(230, 238, 252), Color3.fromRGB(25, 65, 150))
+UI.autoLockBtn = makeTopBtn(103, 54, "Auto: OFF",  Color3.fromRGB(130, 145, 175))
+UI.camBtn      = makeTopBtn(160, 50, "Cam: OFF",   Color3.fromRGB(130, 145, 175))
+UI.dirBtn      = makeTopBtn(213, 62, "Hướng: OFF", Color3.fromRGB(130, 145, 175))
+UI.owlTopBtn   = makeTopBtn(278, 66, "OWL: OFF",   Color3.fromRGB(130, 145, 175))
+UI.takiTopBtn  = makeTopBtn(347, 68, "TAKI: OFF",  Color3.fromRGB(130, 145, 175))
+UI.fixTouchBtn = makeTopBtn(418, 54, "Fix Cảm",    Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
+UI.drawerBtn   = makeTopBtn(475, 47, "Menu ▼",     Color3.fromRGB(225, 235, 252), Color3.fromRGB(25, 65, 150))
 
 -- =========================================================================
--- NGĂN MỞ RỘNG 2 TAB: [ TAKI (Hãm E) ] | [ CHUNG ]
+-- NGĂN MỞ RỘNG 3 TAB: [ OWL (Hướng) ] | [ TAKI (Hãm E) ] | [ CHUNG ]
 -- =========================================================================
 UI.drawer = Instance.new("Frame")
 UI.drawer.Name = "BuffDrawer"
@@ -238,9 +305,9 @@ tabBar.BorderSizePixel = 0
 tabBar.Parent = UI.drawer
 Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 6)
 
-local function makeTabBtn(xScale, text)
+local function makeTabBtn(xScale, widthScale, text)
 	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(0.5, -4, 1, -4)
+	b.Size = UDim2.new(widthScale, -4, 1, -4)
 	b.Position = UDim2.new(xScale, 2, 0, 2)
 	b.BackgroundColor3 = Color3.fromRGB(228, 236, 252)
 	b.Text = text
@@ -252,8 +319,9 @@ local function makeTabBtn(xScale, text)
 	return b
 end
 
-UI.tabTakiBtn  = makeTabBtn(0,   "TAKI (Hãm E)")
-UI.tabChungBtn = makeTabBtn(0.5, "CHUNG")
+UI.tabOwlBtn   = makeTabBtn(0,     1 / 3, "OWL (Hướng)")
+UI.tabTakiBtn  = makeTabBtn(1 / 3, 1 / 3, "TAKI (Hãm E)")
+UI.tabChungBtn = makeTabBtn(2 / 3, 1 / 3, "CHUNG")
 
 local function makeTabPage(name, canvasHeight)
 	local sf = Instance.new("ScrollingFrame")
@@ -270,14 +338,17 @@ local function makeTabPage(name, canvasHeight)
 	return sf
 end
 
+UI.pageOwl   = makeTabPage("PageOwl",   248)
 UI.pageTaki  = makeTabPage("PageTaki",  226)
 UI.pageChung = makeTabPage("PageChung", 370)
 
 local function switchTab(activeName)
+	UI.pageOwl.Visible   = (activeName == "OWL")
 	UI.pageTaki.Visible  = (activeName == "TAKI")
 	UI.pageChung.Visible = (activeName == "CHUNG")
 
 	local tabs = {
+		{ btn = UI.tabOwlBtn,   isOn = activeName == "OWL",   color = Color3.fromRGB(0, 145, 195) },
 		{ btn = UI.tabTakiBtn,  isOn = activeName == "TAKI",  color = Color3.fromRGB(210, 75, 55) },
 		{ btn = UI.tabChungBtn, isOn = activeName == "CHUNG", color = Color3.fromRGB(30, 110, 230) },
 	}
@@ -287,9 +358,10 @@ local function switchTab(activeName)
 	end
 end
 
+UI.tabOwlBtn.MouseButton1Click:Connect(function() switchTab("OWL") end)
 UI.tabTakiBtn.MouseButton1Click:Connect(function() switchTab("TAKI") end)
 UI.tabChungBtn.MouseButton1Click:Connect(function() switchTab("CHUNG") end)
-switchTab("TAKI")
+switchTab("OWL")
 
 local function makeLabel(parent, yPos, text)
 	local lbl = Instance.new("TextLabel")
@@ -337,7 +409,47 @@ local function makeSmallBtn(parent, xPos, yPos, width, text, color)
 end
 
 -- =========================================================================
--- TAB 1: TAKI (HÃM NHẸ LỰC VỨT E CHO MOBILE)
+-- TAB 1: OWL (HƯỚNG ĐÓN ĐẦU RIÊNG THEO TỐC ĐỘ ĐẠN THỰC)
+-- =========================================================================
+makeLabel(UI.pageOwl, 8, "Hướng riêng OWL:")
+UI.owlPanelToggleBtn = makeSmallBtn(UI.pageOwl, 144, 8, 212, "TẮT", Color3.fromRGB(130, 145, 175))
+
+makeLabel(UI.pageOwl, 40, "Độ đón đầu (%):")
+UI.owlPresetBtn = makeSmallBtn(UI.pageOwl, 144, 40, 118, S.OWL_PRESETS[S.owlPresetIndex].label, Color3.fromRGB(0, 145, 195))
+UI.owlLeadPctBox = makeInputBox(UI.pageOwl, 268, 40, 88, tostring(S.owlLeadPercent))
+
+makeLabel(UI.pageOwl, 72, "Bù độ trễ / Ping:")
+UI.owlWindupBtn = makeSmallBtn(UI.pageOwl, 144, 72, 102, "Delay: BẬT", Color3.fromRGB(20, 150, 110))
+UI.owlPingBtn   = makeSmallBtn(UI.pageOwl, 254, 72, 102, "Ping: BẬT",  Color3.fromRGB(20, 150, 110))
+
+UI.owlStatusLabel = Instance.new("TextLabel")
+UI.owlStatusLabel.Size = UDim2.new(1, -20, 0, 42)
+UI.owlStatusLabel.Position = UDim2.new(0, 10, 0, 104)
+UI.owlStatusLabel.BackgroundColor3 = Color3.fromRGB(224, 240, 252)
+UI.owlStatusLabel.Text = "Chiêu: Chờ chiêu (540 st/s) | Cự ly: --m\nTầm bắn: R(200) -- | E(300) -- | F(340) --"
+UI.owlStatusLabel.TextColor3 = Color3.fromRGB(15, 70, 115)
+UI.owlStatusLabel.Font = Enum.Font.GothamBold
+UI.owlStatusLabel.TextSize = 11
+UI.owlStatusLabel.TextWrapped = true
+UI.owlStatusLabel.Parent = UI.pageOwl
+Instance.new("UICorner", UI.owlStatusLabel).CornerRadius = UDim.new(0, 6)
+
+do
+	local note = Instance.new("TextLabel")
+	note.Size = UDim2.new(1, -20, 0, 84)
+	note.Position = UDim2.new(0, 10, 0, 154)
+	note.BackgroundColor3 = Color3.fromRGB(235, 241, 252)
+	note.Text = "Thông số đã nạp từ bản quét SSS Owl (dạng bắn xa):\n• E (RS1): 450 st/s | Delay 0.22s | Tầm 300m\n• R (RS2): 400 st/s | Delay 0.23s | Tầm 200m\n• F (RS3): 800 st/s | Liên thanh ~2.0s | Tầm 340m\nTự bắt phím, nút cảm ứng & Anim RS1/RS2/RS3."
+	note.TextColor3 = Color3.fromRGB(45, 65, 110)
+	note.Font = Enum.Font.Gotham
+	note.TextSize = 11
+	note.TextWrapped = true
+	note.Parent = UI.pageOwl
+	Instance.new("UICorner", note).CornerRadius = UDim.new(0, 6)
+end
+
+-- =========================================================================
+-- TAB 2: TAKI (HÃM NHẸ LỰC VỨT E CHO MOBILE)
 -- =========================================================================
 makeLabel(UI.pageTaki, 8, "Hãm lực vứt E:")
 UI.takiPanelToggleBtn = makeSmallBtn(UI.pageTaki, 144, 8, 212, "TẮT", Color3.fromRGB(130, 145, 175))
@@ -368,7 +480,7 @@ do
 end
 
 -- =========================================================================
--- TAB 2: CHUNG
+-- TAB 3: CHUNG
 -- =========================================================================
 makeLabel(UI.pageChung, 8, "Đón đầu Hướng:")
 UI.aimLeadBox   = makeInputBox(UI.pageChung, 144, 8, 96, tostring(S.aimLeadBase))
@@ -470,6 +582,10 @@ Instance.new("UICorner", UI.netStatsLabel).CornerRadius = UDim.new(0, 6)
 -- =========================================================================
 local F = {}
 
+function F.isStrictAimActive()
+	return S.strictDirection or S.owlEnabled
+end
+
 function F.getCharacterParts()
 	local char = player.Character
 	if not char then return nil, nil, nil end
@@ -533,6 +649,7 @@ function F.fixTouchAndCamera()
 	S.dragInput = nil
 	S.dragStart = nil
 	S.isDraggingEspSlider = false
+	UI.pageOwl.ScrollingEnabled = true
 	UI.pageChung.ScrollingEnabled = true
 	UI.pageTaki.ScrollingEnabled = true
 
@@ -604,8 +721,195 @@ function F.fixTouchAndCamera()
 end
 
 -- =========================================================================
--- ĐÓN ĐẦU MƯỢT (ALL VŨ KHÍ KHI BẬT HƯỚNG: ON)
+-- HƯỚNG ĐÓN ĐẦU RIÊNG CHO OWL + HƯỚNG CHUNG
 -- =========================================================================
+function F.updateOwlVisual()
+	if not S.owlEnabled then
+		UI.owlTopBtn.Text = "OWL: OFF"
+		UI.owlTopBtn.BackgroundColor3 = Color3.fromRGB(130, 145, 175)
+		UI.owlPanelToggleBtn.Text = "TẮT"
+		UI.owlPanelToggleBtn.BackgroundColor3 = Color3.fromRGB(130, 145, 175)
+		return
+	end
+
+	if S.owlActiveSkill == "E" then
+		UI.owlTopBtn.Text = "OWL: E"
+		UI.owlTopBtn.BackgroundColor3 = Color3.fromRGB(15, 165, 145)
+	elseif S.owlActiveSkill == "R" then
+		UI.owlTopBtn.Text = "OWL: R"
+		UI.owlTopBtn.BackgroundColor3 = Color3.fromRGB(105, 85, 215)
+	elseif S.owlActiveSkill == "F" then
+		UI.owlTopBtn.Text = "OWL: F"
+		UI.owlTopBtn.BackgroundColor3 = Color3.fromRGB(225, 130, 20)
+	else
+		UI.owlTopBtn.Text = "OWL: ON"
+		UI.owlTopBtn.BackgroundColor3 = Color3.fromRGB(0, 145, 195)
+	end
+
+	UI.owlPanelToggleBtn.Text = string.format("ĐANG BẬT (%d%%)", S.owlLeadPercent)
+	UI.owlPanelToggleBtn.BackgroundColor3 = Color3.fromRGB(0, 145, 195)
+end
+
+function F.resetOwlSkillState()
+	S.owlActiveSkill = "DEFAULT"
+	S.owlSkillStart = 0
+	S.owlSkillUntil = 0
+	F.updateOwlVisual()
+end
+
+function F.onOwlSkillTriggered(skillKey, source)
+	if not S.owlEnabled then return end
+	local prof = S.OWL_SKILLS[skillKey]
+	if not prof then return end
+
+	local now = os.clock()
+	if source == "ANIM" then
+		-- Nếu đã nhận từ phím/nút cảm ứng ngay trước đó thì đồng bộ mốc bắt đầu, không reset thừa
+		if S.owlLastInputSkill == skillKey and (now - S.owlLastInputAt) < 0.25 then
+			S.owlSkillStart = math.min(S.owlSkillStart, now - 0.08)
+			S.owlSkillUntil = math.max(S.owlSkillUntil, S.owlSkillStart + prof.activeTime)
+			return
+		end
+		S.owlSkillStart = now - 0.08
+	else
+		if S.owlLastInputSkill == skillKey and (now - S.owlLastInputAt) < 0.08 then return end
+		S.owlLastInputSkill = skillKey
+		S.owlLastInputAt = now
+		S.owlSkillStart = now
+	end
+
+	S.owlActiveSkill = skillKey
+	S.owlSkillUntil = S.owlSkillStart + prof.activeTime
+	F.updateOwlVisual()
+end
+
+function F.bindOwlAnimWatcher(char)
+	if S.owlAnimConn then S.owlAnimConn:Disconnect() S.owlAnimConn = nil end
+	local hum = char:WaitForChild("Humanoid", 5)
+	if not hum then return end
+	local animator = hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5)
+	if not animator then return end
+
+	S.owlAnimConn = animator.AnimationPlayed:Connect(function(track)
+		if not S.owlEnabled then return end
+		local anim = track and track.Animation
+		if not anim then return end
+		local idNum = string.match(anim.AnimationId or "", "%d+")
+		local skillKey = idNum and S.OWL_ANIM_IDS[idNum]
+		if skillKey then
+			F.onOwlSkillTriggered(skillKey, "ANIM")
+		end
+	end)
+end
+
+function F.solveBallisticInterceptTime(flatDelta, flatTargetVel, projSpeed)
+	local dist = flatDelta.Magnitude
+	if dist <= 0.1 or projSpeed <= 1 then return 0 end
+
+	local a = flatTargetVel:Dot(flatTargetVel) - (projSpeed * projSpeed)
+	local b = 2 * flatDelta:Dot(flatTargetVel)
+	local c = flatDelta:Dot(flatDelta)
+
+	if math.abs(a) < 1e-4 then
+		return (math.abs(b) > 1e-4) and math.max(0, -c / b) or (dist / projSpeed)
+	end
+
+	local disc = (b * b) - (4 * a * c)
+	if disc < 0 then
+		return dist / projSpeed
+	end
+
+	local t = (-b - math.sqrt(disc)) / (2 * a)
+	if t < 0 then
+		t = (-b + math.sqrt(disc)) / (2 * a)
+	end
+	return math.max(0, t)
+end
+
+function F.getOwlPredictedAimPosition(myPos, targetRoot)
+	local targetPos = targetRoot.Position
+	local vTarget = S.smoothedTargetVel
+	local speed = vTarget.Magnitude
+	if speed < 2.2 then return targetPos end
+
+	local now = os.clock()
+	if S.owlActiveSkill ~= "DEFAULT" and now > S.owlSkillUntil then
+		S.owlActiveSkill = "DEFAULT"
+		F.updateOwlVisual()
+	end
+
+	local prof = S.OWL_SKILLS[S.owlActiveSkill] or S.OWL_SKILLS.DEFAULT
+	local flatDelta = Vector3.new(targetPos.X - myPos.X, 0, targetPos.Z - myPos.Z)
+	local dist = flatDelta.Magnitude
+
+	local effDist = math.max(0, dist - prof.spawnOffset)
+	local effDelta = (dist > 0.05) and (flatDelta.Unit * effDist) or Vector3.zero
+	local flightTime = F.solveBallisticInterceptTime(effDelta, vTarget, prof.speed)
+
+	local windupComp = 0
+	if S.owlUseWindup then
+		if S.owlActiveSkill == "DEFAULT" then
+			windupComp = prof.windup
+		else
+			local elapsed = math.max(0, now - S.owlSkillStart)
+			if prof.barrage then
+				if elapsed < prof.windup then
+					windupComp = prof.windup - elapsed
+				else
+					windupComp = prof.barrageLead
+				end
+			else
+				windupComp = math.max(0.02, prof.windup - elapsed)
+			end
+		end
+	end
+
+	local pingComp = 0
+	if S.owlUsePingComp then
+		pingComp = math.clamp(F.getLivePingMs() / 1000, 0, 0.28) * 0.5
+	end
+
+	local stabilityScale = 1.0
+	if S.rawTargetFlatVel.Magnitude < speed * 0.52 then
+		stabilityScale = 0.28
+	elseif S.rawTargetFlatVel.Magnitude > 3 and S.rawTargetFlatVel.Unit:Dot(vTarget.Unit) < 0.42 then
+		stabilityScale = 0.22
+	end
+
+	local closeScale = math.clamp((dist - 5) / 14, 0.20, 1.0)
+	local leadScale = math.clamp(S.owlLeadPercent / 100, 0.5, 1.6)
+	local totalLead = math.clamp((flightTime + windupComp + pingComp) * closeScale * stabilityScale * leadScale, 0.01, 0.72)
+
+	return targetPos + (vTarget * totalLead)
+end
+
+function F.updateOwlStatusReadout()
+	if not UI.drawer.Visible or not UI.pageOwl.Visible then return end
+	local prof = S.OWL_SKILLS[S.owlActiveSkill] or S.OWL_SKILLS.DEFAULT
+
+	local distText = "--m"
+	local rangeLine = "Tầm bắn: R(200) -- | E(300) -- | F(340) --"
+	local _, _, myRoot = F.getCharacterParts()
+	if myRoot and S.isLocked and S.lockedTarget then
+		local tr = F.getModelRootPart(S.lockedTarget)
+		if tr then
+			local d = (Vector3.new(tr.Position.X - myRoot.Position.X, 0, tr.Position.Z - myRoot.Position.Z)).Magnitude
+			distText = string.format("%dm", math.floor(d + 0.5))
+			rangeLine = string.format(
+				"Tầm bắn: R(200) %s | E(300) %s | F(340) %s",
+				d <= 200 and "OK" or "XA",
+				d <= 300 and "OK" or "XA",
+				d <= 340 and "OK" or "XA"
+			)
+		end
+	end
+
+	UI.owlStatusLabel.Text = string.format(
+		"Chiêu: %s (%d st/s) | Cự ly: %s\n%s",
+		prof.label, prof.speed, distText, rangeLine
+	)
+end
+
 function F.updateSmoothedTargetVelocity(dt)
 	if not S.isLocked or not S.lockedTarget then
 		S.smoothedTargetVel = Vector3.zero
@@ -630,19 +934,23 @@ function F.updateSmoothedTargetVelocity(dt)
 	if flatRaw.Magnitude > 100 then flatRaw = flatRaw.Unit * 100 end
 	S.rawTargetFlatVel = flatRaw
 
-	local respondRate = 16
+	local respondRate = S.owlEnabled and 20 or 16
 	if S.smoothedTargetVel.Magnitude > 4 then
 		if flatRaw.Magnitude < S.smoothedTargetVel.Magnitude * 0.5 then
-			respondRate = 32
+			respondRate = 34
 		elseif flatRaw.Magnitude > 4 and flatRaw.Unit:Dot(S.smoothedTargetVel.Unit) < 0.45 then
-			respondRate = 36
+			respondRate = 38
 		end
 	end
-	local alpha = math.clamp(1 - math.exp(-dt * respondRate), 0.14, 0.72)
+	local alpha = math.clamp(1 - math.exp(-dt * respondRate), 0.14, 0.76)
 	S.smoothedTargetVel = S.smoothedTargetVel:Lerp(flatRaw, alpha)
 end
 
 function F.getPredictedAimPosition(myPos, targetRoot)
+	if S.owlEnabled then
+		return F.getOwlPredictedAimPosition(myPos, targetRoot)
+	end
+
 	local targetPos = targetRoot.Position
 	if not S.strictDirection or S.aimLeadBase <= 0.001 then return targetPos end
 	local speed = S.smoothedTargetVel.Magnitude
@@ -1005,7 +1313,7 @@ UserInputService.TouchPinch:Connect(function(_, scale, _, state)
 end)
 
 -- =========================================================================
--- TAKI (ĐÃ FIX): HÃM NHẸ LỰC VỨT CHIÊU E ỔN ĐỊNH LÂU DÀI
+-- TAKI: HÃM NHẸ LỰC VỨT CHIÊU E ỔN ĐỊNH LÂU DÀI
 -- =========================================================================
 function F.updateTakiVisual()
 	if not S.takiEnabled then
@@ -1090,7 +1398,6 @@ function F.onTakiRTriggered()
 	if now - S.takiLastRAt < 0.08 then return end
 	S.takiLastRAt = now
 
-	-- Chỉ nhả hãm khi đã thực sự vào pha BRAKING (tránh spam R sớm làm mất CANH E)
 	if S.takiReleaseOnR and S.takiState == "BRAKING" then
 		F.resetTakiState()
 	end
@@ -1245,7 +1552,6 @@ function F.stepTakiThrowBrake(dt)
 	local flatVel = Vector3.new(tVel.X, 0, tVel.Z)
 	local outSpeed = flatVel:Dot(flatDir)
 
-	-- Pha 1: Canh đúng khoảnh khắc mục tiêu bắt đầu bị vứt ra khỏi tay
 	if S.takiState == "ARMED" then
 		if now > S.takiArmUntil then
 			F.resetTakiState()
@@ -1254,7 +1560,6 @@ function F.stepTakiThrowBrake(dt)
 
 		local moverThrow = (dist <= 35) and hasOutwardMoverOnTarget(target, targetRoot, flatDir)
 
-		-- Frame đầu tiên chỉ lấy mốc khoảng cách & vận tốc (tránh kích hoạt giả khi địch đang đi bộ)
 		if S.takiPrevDist == nil then
 			S.takiPrevDist = dist
 			S.takiPrevOutSpeed = outSpeed
@@ -1278,7 +1583,6 @@ function F.stepTakiThrowBrake(dt)
 		end
 	end
 
-	-- Pha 2: Hãm nhẹ lực vứt (êm, ổn định ở mọi mức FPS)
 	local elapsed = now - S.takiBrakeStart
 	if elapsed >= S.takiBrakeDuration then
 		F.resetTakiState()
@@ -1310,7 +1614,7 @@ function F.stepTakiThrowBrake(dt)
 end
 
 -- =========================================================================
--- CAMERA & GẮN NÚT CẢM ỨNG CHO TAKI (E / R)
+-- CAMERA & GẮN NÚT CẢM ỨNG CHO OWL / TAKI (E / R / F)
 -- =========================================================================
 function F.applyZoomDistance(dist)
 	S.currentZoom = math.clamp(dist, 6, S.maxZoomLimit)
@@ -1325,7 +1629,7 @@ end
 
 function F.computeLockCameraCFrame(myChar, myRoot, targetRoot)
 	local myPos = myRoot.Position
-	local aimPos = S.strictDirection and F.getPredictedAimPosition(myPos, targetRoot) or targetRoot.Position
+	local aimPos = F.isStrictAimActive() and F.getPredictedAimPosition(myPos, targetRoot) or targetRoot.Position
 	local flatVec = Vector3.new(aimPos.X - myPos.X, 0, aimPos.Z - myPos.Z)
 	local dist = flatVec.Magnitude
 	local flatDir = (dist > 0.05) and flatVec.Unit or Vector3.new(myRoot.CFrame.LookVector.X, 0, myRoot.CFrame.LookVector.Z).Unit
@@ -1356,7 +1660,7 @@ local function textMatchesSkillKey(rawText, keyLower)
 end
 
 function F.detectSkillButtonKey(btn)
-	local cached = S.takiSkillButtonKey[btn]
+	local cached = S.skillButtonKey[btn]
 	if cached then return cached end
 
 	local sz = btn.AbsoluteSize
@@ -1367,22 +1671,22 @@ function F.detectSkillButtonKey(btn)
 	local nameLower = string.lower(btn.Name)
 	local parentLower = btn.Parent and string.lower(btn.Parent.Name) or ""
 
-	for _, keyLower in ipairs({ "e", "r" }) do
+	for _, keyLower in ipairs({ "e", "r", "f" }) do
 		if nameMatchesSkillKey(nameLower, keyLower) or nameMatchesSkillKey(parentLower, keyLower) then
-			S.takiSkillButtonKey[btn] = keyLower
+			S.skillButtonKey[btn] = keyLower
 			return keyLower
 		end
 		if btn:IsA("TextButton") and textMatchesSkillKey(btn.Text, keyLower) then
-			S.takiSkillButtonKey[btn] = keyLower
+			S.skillButtonKey[btn] = keyLower
 			return keyLower
 		end
 	end
 
 	for _, desc in ipairs(btn:GetDescendants()) do
 		if desc:IsA("TextLabel") then
-			for _, keyLower in ipairs({ "e", "r" }) do
+			for _, keyLower in ipairs({ "e", "r", "f" }) do
 				if textMatchesSkillKey(desc.Text, keyLower) then
-					S.takiSkillButtonKey[btn] = keyLower
+					S.skillButtonKey[btn] = keyLower
 					return keyLower
 				end
 			end
@@ -1392,21 +1696,28 @@ function F.detectSkillButtonKey(btn)
 	return nil
 end
 
-function F.fireSkillButtonKey(btn)
-	if not S.takiEnabled then return end
-	local key = F.detectSkillButtonKey(btn)
-	if key == "e" then
-		F.onTakiETriggered()
-	elseif key == "r" then
-		F.onTakiRTriggered()
+function F.dispatchSkillInput(keyLower)
+	if keyLower == "e" then
+		if S.takiEnabled then F.onTakiETriggered() end
+		if S.owlEnabled then F.onOwlSkillTriggered("E", "INPUT") end
+	elseif keyLower == "r" then
+		if S.takiEnabled then F.onTakiRTriggered() end
+		if S.owlEnabled then F.onOwlSkillTriggered("R", "INPUT") end
+	elseif keyLower == "f" then
+		if S.owlEnabled then F.onOwlSkillTriggered("F", "INPUT") end
 	end
+end
+
+function F.fireSkillButtonKey(btn)
+	if not S.takiEnabled and not S.owlEnabled then return end
+	local key = F.detectSkillButtonKey(btn)
+	if key then F.dispatchSkillInput(key) end
 end
 
 function F.attachTriggerToGuiButton(btn)
 	if not btn:IsA("GuiButton") or btn:IsDescendantOf(UI.gui) or S.hookedButtons[btn] then return end
 	S.hookedButtons[btn] = true
 
-	-- Nhận diện & ghi nhớ trước khi nút đổi chữ sang số hồi chiêu
 	F.detectSkillButtonKey(btn)
 
 	btn.InputBegan:Connect(function(input)
@@ -1434,18 +1745,24 @@ playerGui.DescendantAdded:Connect(function(obj)
 end)
 
 function F.bindSkillKeyInterceptor()
-	ContextActionService:UnbindAction("PreTakiEWatcher")
-	ContextActionService:UnbindAction("PreTakiRWatcher")
+	ContextActionService:UnbindAction("PreSkillEWatcher")
+	ContextActionService:UnbindAction("PreSkillRWatcher")
+	ContextActionService:UnbindAction("PreSkillFWatcher")
 
-	ContextActionService:BindActionAtPriority("PreTakiEWatcher", function(_, state)
-		if state == Enum.UserInputState.Begin and S.takiEnabled then F.onTakiETriggered() end
+	ContextActionService:BindActionAtPriority("PreSkillEWatcher", function(_, state)
+		if state == Enum.UserInputState.Begin then F.dispatchSkillInput("e") end
 		return Enum.ContextActionResult.Pass
 	end, false, 3499, Enum.KeyCode.E)
 
-	ContextActionService:BindActionAtPriority("PreTakiRWatcher", function(_, state)
-		if state == Enum.UserInputState.Begin and S.takiEnabled then F.onTakiRTriggered() end
+	ContextActionService:BindActionAtPriority("PreSkillRWatcher", function(_, state)
+		if state == Enum.UserInputState.Begin then F.dispatchSkillInput("r") end
 		return Enum.ContextActionResult.Pass
 	end, false, 3498, Enum.KeyCode.R)
+
+	ContextActionService:BindActionAtPriority("PreSkillFWatcher", function(_, state)
+		if state == Enum.UserInputState.Begin then F.dispatchSkillInput("f") end
+		return Enum.ContextActionResult.Pass
+	end, false, 3497, Enum.KeyCode.F)
 end
 
 -- =========================================================================
@@ -1471,7 +1788,7 @@ end
 
 function F.syncCameraControl()
 	local _, hum = F.getCharacterParts()
-	if S.isLocked and S.camAssist and S.strictDirection then
+	if S.isLocked and S.camAssist and F.isStrictAimActive() then
 		camera.CameraType = Enum.CameraType.Scriptable
 	else
 		camera.CameraType = Enum.CameraType.Custom
@@ -1484,7 +1801,7 @@ function F.bindAutoRotateGuard(hum)
 	if S.autoRotateConn then S.autoRotateConn:Disconnect() S.autoRotateConn = nil end
 	if not hum then return end
 	S.autoRotateConn = hum:GetPropertyChangedSignal("AutoRotate"):Connect(function()
-		if S.isLocked and S.strictDirection and hum.AutoRotate then hum.AutoRotate = false end
+		if S.isLocked and F.isStrictAimActive() and hum.AutoRotate then hum.AutoRotate = false end
 	end)
 end
 
@@ -1621,7 +1938,7 @@ function F.enforceCharacterFacing()
 		myRoot.CFrame = CFrame.lookAt(myPos, myPos + flatVec.Unit)
 	end
 
-	if S.strictDirection then
+	if F.isStrictAimActive() then
 		local angVel = myRoot.AssemblyAngularVelocity
 		myRoot.AssemblyAngularVelocity = Vector3.new(angVel.X, 0, angVel.Z)
 	end
@@ -1638,6 +1955,15 @@ RunService.Heartbeat:Connect(function(dt)
 	local now = os.clock()
 	S.frameCounter += 1
 	F.updateSmoothedTargetVelocity(dt)
+
+	if S.owlEnabled and S.owlActiveSkill ~= "DEFAULT" and now > S.owlSkillUntil then
+		F.resetOwlSkillState()
+	end
+
+	if now - S.lastOwlUiUpdate >= 0.12 then
+		S.lastOwlUiUpdate = now
+		F.updateOwlStatusReadout()
+	end
 
 	if now - S.lastStatsUpdate >= 0.5 then
 		S.currentFps = math.floor(S.frameCounter / (now - S.lastStatsUpdate) + 0.5)
@@ -1715,7 +2041,7 @@ RunService:BindToRenderStep("TightLockOnStep", Enum.RenderPriority.Last.Value, f
 	if not S.lockedTarget then return end
 	local targetRoot = F.getModelRootPart(S.lockedTarget)
 	if not targetRoot then return end
-	if S.camAssist and not S.isFixingTouch and (S.strictDirection or not UserInputService:GetFocusedTextBox()) then
+	if S.camAssist and not S.isFixingTouch and (F.isStrictAimActive() or not UserInputService:GetFocusedTextBox()) then
 		camera.CFrame = F.computeLockCameraCFrame(myChar, myRoot, targetRoot)
 	end
 end)
@@ -1725,8 +2051,27 @@ end)
 -- =========================================================================
 function F.setStrictDirection(state)
 	S.strictDirection = state
+	if state and S.owlEnabled then
+		S.owlEnabled = false
+		F.resetOwlSkillState()
+	end
 	UI.dirBtn.Text = S.strictDirection and "Hướng: ON" or "Hướng: OFF"
 	UI.dirBtn.BackgroundColor3 = S.strictDirection and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+	F.syncCameraControl()
+end
+
+function F.setOwlState(state)
+	S.owlEnabled = state
+	if state and S.strictDirection then
+		S.strictDirection = false
+		UI.dirBtn.Text = "Hướng: OFF"
+		UI.dirBtn.BackgroundColor3 = Color3.fromRGB(130, 145, 175)
+	end
+	if not state then
+		F.resetOwlSkillState()
+	else
+		F.updateOwlVisual()
+	end
 	F.syncCameraControl()
 end
 
@@ -1739,6 +2084,8 @@ function F.setTakiState(state)
 	end
 end
 
+UI.owlTopBtn.MouseButton1Click:Connect(function() F.setOwlState(not S.owlEnabled) end)
+UI.owlPanelToggleBtn.MouseButton1Click:Connect(function() F.setOwlState(not S.owlEnabled) end)
 UI.takiTopBtn.MouseButton1Click:Connect(function() F.setTakiState(not S.takiEnabled) end)
 UI.takiPanelToggleBtn.MouseButton1Click:Connect(function() F.setTakiState(not S.takiEnabled) end)
 UI.lockBtn.MouseButton1Click:Connect(function() F.setLockState(not S.isLocked, false) end)
@@ -1761,6 +2108,34 @@ UI.dirBtn.MouseButton1Click:Connect(function() F.setStrictDirection(not S.strict
 UI.drawerBtn.MouseButton1Click:Connect(function()
 	UI.drawer.Visible = not UI.drawer.Visible
 	UI.drawerBtn.Text = UI.drawer.Visible and "Menu ▲" or "Menu ▼"
+end)
+
+-- Tab OWL
+UI.owlPresetBtn.MouseButton1Click:Connect(function()
+	S.owlPresetIndex = (S.owlPresetIndex % #S.OWL_PRESETS) + 1
+	local p = S.OWL_PRESETS[S.owlPresetIndex]
+	S.owlLeadPercent = p.pct
+	UI.owlPresetBtn.Text = p.label
+	UI.owlLeadPctBox.Text = tostring(S.owlLeadPercent)
+	F.updateOwlVisual()
+end)
+
+UI.owlLeadPctBox.FocusLost:Connect(function()
+	S.owlLeadPercent = math.clamp(math.floor((tonumber(UI.owlLeadPctBox.Text) or 100) + 0.5), 50, 160)
+	UI.owlLeadPctBox.Text = tostring(S.owlLeadPercent)
+	F.updateOwlVisual()
+end)
+
+UI.owlWindupBtn.MouseButton1Click:Connect(function()
+	S.owlUseWindup = not S.owlUseWindup
+	UI.owlWindupBtn.Text = S.owlUseWindup and "Delay: BẬT" or "Delay: TẮT"
+	UI.owlWindupBtn.BackgroundColor3 = S.owlUseWindup and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
+end)
+
+UI.owlPingBtn.MouseButton1Click:Connect(function()
+	S.owlUsePingComp = not S.owlUsePingComp
+	UI.owlPingBtn.Text = S.owlUsePingComp and "Ping: BẬT" or "Ping: TẮT"
+	UI.owlPingBtn.BackgroundColor3 = S.owlUsePingComp and Color3.fromRGB(20, 150, 110) or Color3.fromRGB(130, 145, 175)
 end)
 
 -- Tab TAKI
@@ -1878,12 +2253,12 @@ UI.netOptBtn.MouseButton1Click:Connect(function() F.applyNetOptimization(not S.n
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if UserInputService:GetFocusedTextBox() then return end
 
-	if S.takiEnabled then
-		if input.KeyCode == Enum.KeyCode.E then
-			F.onTakiETriggered()
-		elseif input.KeyCode == Enum.KeyCode.R then
-			F.onTakiRTriggered()
-		end
+	if input.KeyCode == Enum.KeyCode.E then
+		F.dispatchSkillInput("e")
+	elseif input.KeyCode == Enum.KeyCode.R then
+		F.dispatchSkillInput("r")
+	elseif input.KeyCode == Enum.KeyCode.F then
+		F.dispatchSkillInput("f")
 	end
 
 	if gameProcessed then return end
@@ -1894,6 +2269,7 @@ function F.onCharacterReady(char)
 	S.smoothedTargetVel = Vector3.zero
 	S.rawTargetFlatVel = Vector3.zero
 	S.lastTrackedTarget = nil
+	F.resetOwlSkillState()
 	F.resetTakiState()
 	F.setLockState(false, true)
 	local hum = char:WaitForChild("Humanoid", 5)
@@ -1903,6 +2279,7 @@ function F.onCharacterReady(char)
 	end
 	player.CameraMaxZoomDistance = S.maxZoomLimit
 	F.bindSkillKeyInterceptor()
+	task.spawn(F.bindOwlAnimWatcher, char)
 end
 
 if player.Character then F.onCharacterReady(player.Character) end
